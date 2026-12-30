@@ -11,7 +11,9 @@ final class ReactionMenuSimulation {
     /// Which React press opens the menu; nil never opens it.
     var opensOnPress: Int? = 1
     var openDelay: TimeInterval = 0
-    /// Which Escape closes the menu; nil never closes it.
+    /// Teams acts on every React press, but only after this delay: each one opens or closes the menu.
+    var toggleDelay: TimeInterval?
+    /// How many Escapes an open menu needs; nil never closes it.
     var closesOnEscape: Int? = 1
     var closesOnButtonPress = false
     var buttons: [String: [AXUIElement]]
@@ -24,6 +26,7 @@ final class ReactionMenuSimulation {
     private(set) var focused: [AXUIElement] = []
     private(set) var escapes: [pid_t] = []
     private var opensAt: TimeInterval?
+    private var toggles: [TimeInterval] = []
     private var open = false
 
     init() {
@@ -38,6 +41,10 @@ final class ReactionMenuSimulation {
             open = true
             onOpen?()
         }
+        while let next = toggles.first, now() >= next {
+            toggles.removeFirst()
+            open.toggle()
+        }
         return open
     }
 
@@ -47,6 +54,10 @@ final class ReactionMenuSimulation {
     func press(_ element: AXUIElement) -> Bool {
         if CFEqual(element, opener) {
             openerPresses.append(now())
+            if let toggleDelay {
+                toggles.append(now() + toggleDelay)
+                return true
+            }
             if openerPresses.count == opensOnPress { opensAt = now() + openDelay }
             return true
         }
@@ -69,7 +80,8 @@ final class ReactionMenuSimulation {
 
     func postEscape(to pid: pid_t) -> Bool {
         escapes.append(pid)
-        if escapes.count == closesOnEscape { open = false }
+        _ = isOpen
+        if let closesOnEscape, escapes.count.isMultiple(of: closesOnEscape) { open = false }
         return true
     }
 }

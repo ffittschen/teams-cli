@@ -229,6 +229,8 @@ While the menu is used:
 
 - It flashes open for about half a second if the meeting window is visible.
 - Status reads find no call controls and can briefly report `unknown`.
+- Other actions, including mute, are refused with `command_in_progress` until the
+  command finishes. That takes longer when Teams ignores the first press on React.
 - Keyboard focus moves inside the meeting window. If you are typing in the meeting
   chat, you lose the cursor position.
 

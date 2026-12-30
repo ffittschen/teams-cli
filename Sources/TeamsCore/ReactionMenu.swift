@@ -32,6 +32,8 @@ final class ReactionMenu {
         static let opening: TimeInterval = 1.2
         static let settling: TimeInterval = 0.3
         static let closing: TimeInterval = 0.5
+        /// Bounds the whole cleanup, which runs even when the command deadline has passed.
+        static let cleanup: TimeInterval = 6
         static let read: TimeInterval = 1
     }
 
@@ -39,6 +41,10 @@ final class ReactionMenu {
     private let checkFocus: () -> Bool?
     private let wait: (TimeInterval) -> Void
     private let deadline: TimeInterval
+    /// No read starts, and no polling continues, after this time.
+    private var limit: TimeInterval
+    private var openerPresses = 0
+    private var escapes = 0
 
     init(accessibility: any MediaAccessibilityClient, checkFocus: @escaping () -> Bool?,
          wait: @escaping (TimeInterval) -> Void, deadline: TimeInterval) {
@@ -46,15 +52,21 @@ final class ReactionMenu {
         self.checkFocus = checkFocus
         self.wait = wait
         self.deadline = deadline
+        limit = deadline
     }
 
     /// `validate` returns a rejection reason, or nil to allow the press.
     func press(_ identifier: String, missingReason: String, in target: ReactionMenuTarget,
                validate: (AXUIElement) -> String?) throws {
-        try open(target)
+        limit = deadline
+        openerPresses = 0
+        escapes = 0
+        var opened = false
         var attempted = false
         var failure: (any Error)?
         do {
+            try open(target)
+            opened = true
             let button = try authorizedButton(identifier, missingReason: missingReason, in: target, validate: validate)
             attempted = true
             let error = accessibility.press(button)
@@ -63,30 +75,32 @@ final class ReactionMenu {
         } catch {
             failure = error
         }
-        guard close(target), callControlsReturned(target) else { throw MenuCleanupFailed(attempted: attempted) }
+        if openerPresses > 0 {
+            limit = accessibility.uptime + Timing.cleanup
+            guard cleanUp(target, unansweredPresses: opened ? openerPresses - 1 : openerPresses) else {
+                throw MenuCleanupFailed(attempted: attempted)
+            }
+        }
         if let failure { throw failure }
     }
 
-    /// Returns once the menu is open, or may be open and therefore has to be closed.
+    /// Returns once the menu is open, or may be open because it can no longer be read.
     private func open(_ target: ReactionMenuTarget) throws {
         for attempt in 1...Timing.attempts {
-            let rejection = !processMatches(target) ? "target_changed" :
-                accessibility.uptime >= deadline ? "preflight_failed" : nil
-            if let rejection {
-                // The menu may still open after an earlier press.
-                if attempt > 1, !isClosed(target) { return }
-                throw MediaPressRejected(reason: rejection)
-            }
+            guard processMatches(target) else { throw MediaPressRejected(reason: "target_changed") }
+            guard accessibility.uptime < deadline else { throw MediaPressRejected(reason: "preflight_failed") }
             // Teams sometimes ignores this press. Repeating it is safe because an open menu is
             // observable; the result code is not evidence either way.
+            openerPresses += 1
             _ = accessibility.press(target.opener)
-            if poll(for: Timing.opening, until: { isOpen(target) }) {
+            // There is no further press after the last one, so give a slow menu more time.
+            let duration = attempt < Timing.attempts ? Timing.opening : 2 * Timing.opening
+            if poll(for: duration, until: { isOpen(target) }) {
                 wait(Timing.settling)
                 if !isClosed(target) { return }
             }
         }
-        if isClosed(target) { throw MediaPressRejected(reason: "reaction_menu_unavailable") }
-        wait(Timing.settling)
+        throw MediaPressRejected(reason: accessibility.uptime < deadline ? "reaction_menu_unavailable" : "preflight_failed")
     }
 
     private func authorizedButton(_ identifier: String, missingReason: String, in target: ReactionMenuTarget,
@@ -97,6 +111,7 @@ final class ReactionMenu {
             return menu?[identifier]?.count == 1
         }
         if !found() { _ = poll(for: Timing.settling, until: found) }
+        guard accessibility.uptime < deadline else { throw MediaPressRejected(reason: "preflight_failed") }
         guard let menu else { throw MediaPressRejected(reason: "reaction_menu_unavailable") }
         guard let matches = menu[identifier], matches.count == 1 else { throw MediaPressRejected(reason: missingReason) }
         let button = matches[0]
@@ -109,16 +124,28 @@ final class ReactionMenu {
         return button
     }
 
+    /// Teams may act late on a React press that seemed ignored, which would open the menu again
+    /// after it was closed. Keep watching for as many of those as there were presses.
+    private func cleanUp(_ target: ReactionMenuTarget, unansweredPresses: Int) -> Bool {
+        guard close(target) else { return false }
+        for _ in 0..<unansweredPresses {
+            guard poll(for: Timing.opening, until: { isOpen(target) }) else { break }
+            guard close(target) else { return false }
+        }
+        return callControlsReturned(target)
+    }
+
     private func close(_ target: ReactionMenuTarget) -> Bool {
         for _ in 1...Timing.attempts {
             switch read(target) {
             case .closed: return true
             case .unavailable: break
             case .open(let buttons):
-                guard processMatches(target) else { return false }
+                guard escapes < Timing.attempts, processMatches(target) else { return false }
                 // Focus a menu button first, so that Teams hands the Escape to the menu.
                 if let button = ReactionMenuReader.identifiers.lazy.compactMap({ buttons[$0]?.first }).first,
                    accessibility.focus(button) == .success {
+                    escapes += 1
                     _ = accessibility.postEscape(to: target.pid)
                 }
             }
@@ -141,11 +168,11 @@ final class ReactionMenu {
 
     /// Waits before each check, so the last check always follows the last wait.
     private func poll(for duration: TimeInterval, until condition: () -> Bool) -> Bool {
-        let limit = accessibility.uptime + duration
+        let end = min(accessibility.uptime + duration, limit)
         repeat {
             wait(Timing.polling)
             if condition() { return true }
-        } while accessibility.uptime < limit
+        } while accessibility.uptime < end
         return false
     }
 
@@ -160,7 +187,9 @@ final class ReactionMenu {
     }
 
     private func read(_ target: ReactionMenuTarget) -> ReactionMenuRead {
-        accessibility.reactionMenu(in: target.window, timeout: Timing.read)
+        let remaining = limit - accessibility.uptime
+        guard remaining > 0 else { return .unavailable }
+        return accessibility.reactionMenu(in: target.window, timeout: min(Timing.read, remaining))
     }
 
     private func processMatches(_ target: ReactionMenuTarget) -> Bool {

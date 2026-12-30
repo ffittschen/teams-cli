@@ -64,6 +64,60 @@ final class ReactionMenuTests: XCTestCase {
         XCTAssertFalse(client.menu.isOpen)
     }
 
+    func testSlowOpeningAfterTheLastPressIsStillUsedAndClosed() throws {
+        let client = MenuClient()
+        client.menu.opensOnPress = 3
+        client.menu.openDelay = 1.8
+        try press(client)
+        XCTAssertEqual(client.menu.pressed.count, 1)
+        XCTAssertEqual(client.menu.escapes.count, 1)
+        XCTAssertFalse(client.menu.isOpen)
+    }
+
+    func testDelayedEarlierPressesCannotLeaveTheMenuOpen() throws {
+        for delay in [1.25, 1.5, 2, 2.3, 2.5] {
+            let client = MenuClient()
+            client.menu.toggleDelay = delay
+            XCTAssertNoThrow(try press(client, deadline: 100), "\(delay)")
+            client.uptime += 10
+            XCTAssertFalse(client.menu.isOpen, "\(delay)")
+            XCTAssertEqual(client.menu.pressed.count, 1, "\(delay)")
+            XCTAssertLessThanOrEqual(client.menu.escapes.count, 3, "\(delay)")
+        }
+    }
+
+    func testMenuThatOpensAfterTheDeadlineIsClosedWithoutPressing() {
+        let client = MenuClient()
+        client.menu.openDelay = 1.5
+        assertRejected("preflight_failed") { try press(client, deadline: 1.1) }
+        XCTAssertEqual(client.menu.openerPresses.count, 1)
+        XCTAssertTrue(client.menu.pressed.isEmpty)
+        XCTAssertEqual(client.menu.escapes.count, 1)
+        XCTAssertFalse(client.menu.isOpen)
+    }
+
+    func testSinglePressNeedsNoExtraWatching() throws {
+        let client = MenuClient()
+        try press(client)
+        XCTAssertLessThan(client.uptime, 1)
+    }
+
+    /// The Stream Deck plugin kills a command after 20 s, which would skip every cleanup.
+    func testStalledTeamsCannotHoldTheCommandPastItsLimit() {
+        for stallAfterPress in [false, true] {
+            let client = MenuClient()
+            client.uptime = 7.5
+            client.menu.closesOnEscape = nil
+            client.menu.override = { menu in
+                guard stallAfterPress ? !menu.pressed.isEmpty : !menu.openerPresses.isEmpty else { return nil }
+                client.readDuration = 5
+                return stallAfterPress ? .open(menu.buttons) : .unavailable
+            }
+            assertCleanupFailed(attempted: stallAfterPress) { try press(client) }
+            XCTAssertLessThanOrEqual(client.uptime, 14.5)
+        }
+    }
+
     func testMenuThatClosesWhileSettlingIsOpenedAgain() throws {
         let client = MenuClient()
         var reads = 0
@@ -176,6 +230,18 @@ final class ReactionMenuTests: XCTestCase {
         assertCleanupFailed(attempted: true) { try press(client) }
         XCTAssertTrue(client.menu.escapes.isEmpty)
         XCTAssertTrue(client.menu.focused.isEmpty)
+    }
+
+    func testProcessReplacedJustBeforeThePressIsNotPressed() {
+        let client = MenuClient()
+        assertCleanupFailed(attempted: false) {
+            try press(client, validate: { _ in
+                client.sameProcess = false
+                return nil
+            })
+        }
+        XCTAssertTrue(client.menu.pressed.isEmpty)
+        XCTAssertTrue(client.menu.escapes.isEmpty)
     }
 
     func testReplacedProcessBeforeOpeningIsRejected() {
@@ -298,7 +364,7 @@ private final class MenuClient: MediaAccessibilityClient {
     func reactionMenu(in window: AXUIElement, timeout: TimeInterval) -> ReactionMenuRead {
         XCTAssertEqual(window, AXUIElementCreateApplication(10))
         let result = menu.read()
-        uptime += readDuration
+        uptime += min(readDuration, timeout)
         return result
     }
 
