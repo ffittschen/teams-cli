@@ -20,6 +20,7 @@ final class ReactionMenuSimulation {
     var override: ((ReactionMenuSimulation) -> ReactionMenuRead?)?
     var onButtonPress: ((AXUIElement) -> Void)?
     var onOpen: (() -> Void)?
+    var onEscape: (() -> Void)?
     var now: () -> TimeInterval = { 0 }
     private(set) var openerPresses: [TimeInterval] = []
     private(set) var pressed: [AXUIElement] = []
@@ -82,6 +83,7 @@ final class ReactionMenuSimulation {
         escapes.append(pid)
         _ = isOpen
         if let closesOnEscape, escapes.count.isMultiple(of: closesOnEscape) { open = false }
+        onEscape?()
         return true
     }
 }

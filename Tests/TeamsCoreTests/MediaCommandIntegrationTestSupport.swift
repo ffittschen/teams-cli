@@ -243,6 +243,13 @@ final class CommandAccessibilityStub: MediaAccessibilityClient {
 
     func keyboardFocus(in pid: pid_t) -> TeamsKeyboardFocus { keyboardFocus }
 
+    func activeWindow(in pid: pid_t) -> AXUIElement? { AXUIElementCreateApplication(usesAnotherWindow ? 20 : 10) }
+
+    func makeMain(_ window: AXUIElement) -> AXError {
+        usesAnotherWindow = !CFEqual(window, AXUIElementCreateApplication(10))
+        return .success
+    }
+
     func usesAnotherWindow(than window: AXUIElement, in pid: pid_t) -> Bool {
         XCTAssertEqual(pid, 123)
         XCTAssertEqual(window, AXUIElementCreateApplication(10))

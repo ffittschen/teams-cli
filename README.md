@@ -174,10 +174,14 @@ All actions share these rules:
   Inspect status and the situation before issuing another command.
 
 The CLI does not activate Teams, raise windows, inject keyboard/mouse input, or
-restore focus, with two exceptions:
+restore focus, with three exceptions:
 
 - It closes a [React menu](#hand-and-reactions) it opened with Escape, sent to the
   Teams process only.
+- If you used another Teams window last, that window would receive the Escape. The
+  call window is then made active inside Teams for a moment, and the other window
+  again afterwards. This only happens while another app is in front, and Teams stays
+  behind it.
 - A press moves the keyboard focus inside the meeting window. If a text box there had
   it, such as the meeting chat, microphone, camera, hand, and reaction actions give it
   back. This never brings Teams to the front, and a failure does not change the result.
@@ -231,6 +235,7 @@ pressed, the menu is closed, and focus did not change.
 | `unrecognized_hand_description` | The hand state is described in unknown words, such as another language |
 | `menu_cleanup_failed` | The React menu may still be open |
 | `typing_in_teams` | Teams is in front and a text box has the keyboard focus, so the React menu was not opened |
+| `another_teams_window_active` | Teams is in front with another window than the call, so the React menu was not opened |
 
 While the menu is used:
 
@@ -239,7 +244,9 @@ While the menu is used:
 - Other actions, including mute, are refused with `command_in_progress` until the
   command finishes. That takes longer when Teams ignores the first press on React.
 - Keys typed in Teams would press buttons in the menu. The command is therefore refused
-  with `typing_in_teams` while you type in Teams. A button in the bar still works.
+  with `typing_in_teams` while you type in Teams, and with
+  `another_teams_window_active` while you work in another Teams window. A button in
+  the bar still works.
 
 ### Leaving a call
 

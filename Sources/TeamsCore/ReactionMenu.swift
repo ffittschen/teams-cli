@@ -27,7 +27,8 @@ struct MenuPressFailed: Error {
 /// keyboard focus back to the text box that had it.
 ///
 /// Closing is the only place that sends a key: Escape, to the pinned Teams process, right after a read
-/// that found the menu open in the pinned window. No other way to close the menu works reliably.
+/// that found the menu open in the pinned window. Teams hands it to the window that was used last, so
+/// the call window is made active inside Teams for it if necessary. No other way to close the menu works reliably.
 final class ReactionMenu {
     private enum Timing {
         static let attempts = 3
@@ -101,6 +102,10 @@ final class ReactionMenu {
             guard accessibility.uptime < deadline else { throw MediaPressRejected(reason: "preflight_failed") }
             // Keys typed while the menu is open would press its buttons.
             guard !isTyping(target) else { throw MediaPressRejected(reason: "typing_in_teams") }
+            // Closing the menu would need the window the user is working in to give way.
+            guard !accessibility.usesAnotherWindow(than: target.window, in: target.pid) || isBehindAnotherApp(target) else {
+                throw MediaPressRejected(reason: "another_teams_window_active")
+            }
             // Teams sometimes ignores this press. Repeating it is safe because an open menu is
             // observable; the result code is not evidence either way.
             openerPresses += 1
@@ -148,14 +153,18 @@ final class ReactionMenu {
     }
 
     private func close(_ target: ReactionMenuTarget) -> Bool {
+        var previousWindow: AXUIElement?
+        defer { if let previousWindow { switchBack(to: previousWindow, from: target) } }
         for _ in 1...Timing.attempts {
             switch read(target) {
             case .closed: return true
             case .unavailable: break
             case .open(let buttons):
                 guard escapes < Timing.attempts, processMatches(target) else { return false }
+                if let previous = switchToCallWindow(target) { previousWindow = previous }
                 // Focus a menu button first, so that Teams hands the Escape to the menu.
-                if let button = ReactionMenuReader.identifiers.lazy.compactMap({ buttons[$0]?.first }).first,
+                if !accessibility.usesAnotherWindow(than: target.window, in: target.pid),
+                   let button = ReactionMenuReader.identifiers.lazy.compactMap({ buttons[$0]?.first }).first,
                    accessibility.focus(button) == .success {
                     escapes += 1
                     _ = accessibility.postEscape(to: target.pid)
@@ -164,6 +173,25 @@ final class ReactionMenu {
             if poll(for: Timing.closing, until: { isClosed(target) }) { return true }
         }
         return isClosed(target)
+    }
+
+    /// Returns the window to switch back to, or nil if there was no reason or no permission to switch.
+    private func switchToCallWindow(_ target: ReactionMenuTarget) -> AXUIElement? {
+        guard accessibility.usesAnotherWindow(than: target.window, in: target.pid), isBehindAnotherApp(target),
+              let previous = accessibility.activeWindow(in: target.pid) else { return nil }
+        _ = accessibility.makeMain(target.window)
+        _ = poll(for: Timing.settling, until: { !accessibility.usesAnotherWindow(than: target.window, in: target.pid) })
+        return previous
+    }
+
+    /// Leaves a third window alone: the user has moved there in the meantime.
+    private func switchBack(to window: AXUIElement, from target: ReactionMenuTarget) {
+        guard let active = accessibility.activeWindow(in: target.pid), CFEqual(active, target.window) else { return }
+        _ = accessibility.makeMain(window)
+    }
+
+    private func isBehindAnotherApp(_ target: ReactionMenuTarget) -> Bool {
+        accessibility.keyboardFocus(in: target.pid) == .otherApp
     }
 
     /// Lets the next state read find the call. Running out of time is fine, a menu that reopened is not.

@@ -208,6 +208,9 @@ final class TeamsCompatibilityTests: XCTestCase {
                 }, setFocused: { _ in
                     XCTFail("The probe is read-only")
                     return .cannotComplete
+                }, setMain: { _ in
+                    XCTFail("The probe is read-only")
+                    return .cannotComplete
                 }, postKey: { _, _, _ in
                     XCTFail("The probe is read-only")
                     return false
@@ -230,6 +233,9 @@ final class TeamsCompatibilityTests: XCTestCase {
                 runningApplication: { _ in nil }, frontmostPID: { nil }, isTerminated: { _ in false }, launchDate: { _ in nil },
                 setMessagingTimeout: { _, _ in }, copyAttribute: { _, _ in (kCFBooleanTrue, .success) },
                 copyActionNames: { _ in ([] as CFArray, .success) }, setFocused: { _ in
+                    XCTFail("The probe is read-only")
+                    return .cannotComplete
+                }, setMain: { _ in
                     XCTFail("The probe is read-only")
                     return .cannotComplete
                 }, postKey: { _, _, _ in

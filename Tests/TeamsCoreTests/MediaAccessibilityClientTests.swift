@@ -155,6 +155,27 @@ final class MediaAccessibilityClientTests: XCTestCase {
         }
     }
 
+    func testMakeMainSetsTimeoutAndPassesTheResultOn() {
+        for error in [AXError.success, .cannotComplete] {
+            let stub = MediaNativeReadStub()
+            stub.focusError = error
+            XCTAssertEqual(stub.client.makeMain(stub.element), error)
+            XCTAssertEqual(stub.events, ["timeout", "main"])
+        }
+    }
+
+    func testActiveWindowIsTheFocusedOrElseTheMainWindow() {
+        let focused = AXUIElementCreateApplication(20), main = AXUIElementCreateApplication(21)
+        let none: (CFTypeRef?, AXError) = (nil, .noValue)
+        for (first, second, expected) in [((focused, .success), (main, .success), focused), (none, (main, .success), main),
+                                          (none, none, nil)]
+            as [((CFTypeRef?, AXError), (CFTypeRef?, AXError), AXUIElement?)] {
+            let stub = MediaNativeReadStub()
+            stub.otherAttributes = [kAXFocusedWindowAttribute: first, kAXMainWindowAttribute: second]
+            XCTAssertEqual(stub.client.activeWindow(in: 456), expected)
+        }
+    }
+
     func testEscapeIsOneKeyPressForTheGivenProcess() {
         let stub = MediaNativeReadStub()
         XCTAssertTrue(stub.client.postEscape(to: 456))
@@ -215,6 +236,10 @@ private final class MediaNativeReadStub {
         }, setFocused: { element in
             XCTAssertTrue(CFEqual(element, self.element))
             self.events.append("focus")
+            return self.focusError
+        }, setMain: { element in
+            XCTAssertTrue(CFEqual(element, self.element))
+            self.events.append("main")
             return self.focusError
         }, postKey: { key, down, pid in
             self.events.append("key \(key) \(down ? "down" : "up") \(pid)")

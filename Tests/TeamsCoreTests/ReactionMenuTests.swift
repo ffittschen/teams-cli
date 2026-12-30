@@ -73,6 +73,84 @@ final class ReactionMenuTests: XCTestCase {
         }
     }
 
+    func testSwitchesToTheCallWindowForTheEscapeAndBack() throws {
+        let client = MenuClient()
+        client.active = element(20)
+        client.menu.onOpen = { XCTAssertTrue(client.madeMain.isEmpty) }
+        try press(client)
+        XCTAssertFalse(client.menu.isOpen)
+        XCTAssertEqual(client.madeMain, [element(10), element(20)])
+        XCTAssertEqual(client.menu.escapes.count, 1)
+        XCTAssertEqual(client.misdirectedEscapes, 0)
+    }
+
+    func testNoSwitchWhenTheCallWindowWasUsedLast() throws {
+        let client = MenuClient()
+        try press(client)
+        XCTAssertTrue(client.madeMain.isEmpty)
+    }
+
+    func testSwitchesBackWhenTheMenuStaysOpen() {
+        let client = MenuClient()
+        client.active = element(20)
+        client.menu.closesOnEscape = nil
+        assertCleanupFailed(attempted: true) { try press(client) }
+        XCTAssertEqual(client.madeMain, [element(10), element(20)])
+        XCTAssertEqual(client.menu.escapes.count, 3)
+    }
+
+    func testFailedSwitchSendsNoEscape() {
+        let client = MenuClient()
+        client.active = element(20)
+        client.canSwitch = false
+        assertCleanupFailed(attempted: true) { try press(client) }
+        XCTAssertTrue(client.menu.escapes.isEmpty)
+        XCTAssertEqual(client.misdirectedEscapes, 0)
+        XCTAssertEqual(client.active, element(20))
+    }
+
+    func testDoesNotSwitchBackOverAThirdWindow() throws {
+        let client = MenuClient()
+        client.active = element(20)
+        client.menu.onEscape = { [unowned client] in client.active = AXUIElementCreateApplication(30) }
+        try press(client)
+        XCTAssertEqual(client.madeMain, [element(10)])
+        XCTAssertEqual(client.active, element(30))
+    }
+
+    func testAnotherActiveTeamsWindowInFrontIsRefusedBeforeEachReactPress() {
+        for focus in [TeamsKeyboardFocus.otherElement, .unreadable] {
+            for presses in 0...1 {
+                let client = MenuClient()
+                client.menu.opensOnPress = nil
+                client.active = element(20)
+                client.keyboardFocus = { $0.menu.openerPresses.count == presses ? focus : .otherApp }
+                assertRejected("another_teams_window_active") { try press(client) }
+                XCTAssertEqual(client.menu.openerPresses.count, presses)
+                XCTAssertTrue(client.madeMain.isEmpty)
+            }
+        }
+    }
+
+    func testTypingInAnotherTeamsWindowIsReportedAsTyping() {
+        let client = MenuClient()
+        client.active = element(20)
+        client.keyboardFocus = { _ in .textBox }
+        assertRejected("typing_in_teams") { try press(client) }
+    }
+
+    func testUserWhoMovedToAnotherTeamsWindowKeepsItWhileTheMenuIsOpen() {
+        let client = MenuClient()
+        client.menu.onButtonPress = { [unowned client] _ in
+            client.active = AXUIElementCreateApplication(20)
+            client.keyboardFocus = { _ in .textBox }
+        }
+        assertCleanupFailed(attempted: true) { try press(client) }
+        XCTAssertTrue(client.madeMain.isEmpty)
+        XCTAssertTrue(client.menu.escapes.isEmpty)
+        XCTAssertEqual(client.misdirectedEscapes, 0)
+    }
+
     func testMenuThatNeverOpensIsRejected() {
         let client = MenuClient()
         client.menu.opensOnPress = nil
@@ -374,6 +452,11 @@ private final class MenuClient: MediaAccessibilityClient {
     var pressError = AXError.success
     var focusError = AXError.success
     var onEscape: (() -> Void)?
+    /// The Teams window used last: 10 is the call window.
+    var active = AXUIElementCreateApplication(10)
+    var canSwitch = true
+    private(set) var madeMain: [AXUIElement] = []
+    private(set) var misdirectedEscapes = 0
     /// A text box had the focus, so the session looks for it once the menu is closed.
     var givesFocusBack = false
     var keyboardFocus: (MenuClient) -> TeamsKeyboardFocus = { _ in .otherApp }
@@ -412,10 +495,22 @@ private final class MenuClient: MediaAccessibilityClient {
         return keyboardFocus(self)
     }
 
-    func usesAnotherWindow(than window: AXUIElement, in pid: pid_t) -> Bool { false }
+    func activeWindow(in pid: pid_t) -> AXUIElement? { active }
+    func usesAnotherWindow(than window: AXUIElement, in pid: pid_t) -> Bool { !CFEqual(active, window) }
+
+    func makeMain(_ window: AXUIElement) -> AXError {
+        madeMain.append(window)
+        guard canSwitch else { return .cannotComplete }
+        active = window
+        return .success
+    }
 
     func postEscape(to pid: pid_t) -> Bool {
         onEscape?()
+        guard CFEqual(active, AXUIElementCreateApplication(10)) else {
+            misdirectedEscapes += 1
+            return true
+        }
         return menu.postEscape(to: pid)
     }
 }

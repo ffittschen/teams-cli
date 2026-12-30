@@ -29,8 +29,12 @@ protocol MediaAccessibilityClient {
     /// Moves Teams' own keyboard focus. Never activates Teams.
     func focus(_ element: AXUIElement) -> AXError
     func keyboardFocus(in pid: pid_t) -> TeamsKeyboardFocus
+    /// The window of this process that the user used last. It receives keys posted to the process.
+    func activeWindow(in pid: pid_t) -> AXUIElement?
     /// Whether the user last used another window of this process.
     func usesAnotherWindow(than window: AXUIElement, in pid: pid_t) -> Bool
+    /// Makes a window the active one of its process. Never activates the process.
+    func makeMain(_ window: AXUIElement) -> AXError
     /// Posts one Escape to this process only. Returns false if the event could not be created.
     func postEscape(to pid: pid_t) -> Bool
 }
@@ -93,10 +97,17 @@ struct SystemMediaAccessibilityClient: MediaAccessibilityClient {
         return role == "AXComboBox" || TextBoxHandle.roles.contains(role) ? .textBox : .otherElement
     }
 
+    func activeWindow(in pid: pid_t) -> AXUIElement? {
+        element(kAXFocusedWindowAttribute, of: pid) ?? element(kAXMainWindowAttribute, of: pid)
+    }
+
+    func makeMain(_ window: AXUIElement) -> AXError {
+        environment.setMessagingTimeout(window, 0.25)
+        return environment.setMain(window)
+    }
+
     func usesAnotherWindow(than window: AXUIElement, in pid: pid_t) -> Bool {
-        guard let used = element(kAXFocusedWindowAttribute, of: pid) ?? element(kAXMainWindowAttribute, of: pid) else {
-            return environment.frontmostPID() == pid
-        }
+        guard let used = activeWindow(in: pid) else { return environment.frontmostPID() == pid }
         return !CFEqual(used, window)
     }
 

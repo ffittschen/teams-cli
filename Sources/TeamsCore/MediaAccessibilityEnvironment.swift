@@ -11,6 +11,7 @@ struct MediaAccessibilityEnvironment {
     let copyAttribute: (AXUIElement, String) -> (CFTypeRef?, AXError)
     let copyActionNames: (AXUIElement) -> (CFArray?, AXError)
     let setFocused: (AXUIElement) -> AXError
+    let setMain: (AXUIElement) -> AXError
     /// Key code, down or up, receiving process. Returns false if the event could not be created.
     let postKey: (CGKeyCode, Bool, pid_t) -> Bool
 
@@ -30,6 +31,8 @@ struct MediaAccessibilityEnvironment {
             return (actions, error)
         }, setFocused: { element in
             AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        }, setMain: { window in
+            AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
         }, postKey: { key, down, pid in
             guard let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down) else { return false }
             // Modifiers the user holds for another app must not turn this into a shortcut.
