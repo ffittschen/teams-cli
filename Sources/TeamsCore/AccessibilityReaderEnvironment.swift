@@ -41,6 +41,37 @@ struct AccessibilityReaderEnvironment {
     }
 }
 
+struct AttributeValues {
+    let values: [Any?]
+    let failed: Bool
+}
+
+extension AccessibilityReaderEnvironment {
+    /// Reads several attributes at once. The values always match `names` in number and order.
+    func attributes(_ element: AXUIElement, _ names: [String]) -> AttributeValues {
+        let (raw, error) = copyAttributes(element, names)
+        guard error == .success, let array = raw as? [Any], array.count == names.count else {
+            return AttributeValues(values: Array(repeating: nil, count: names.count), failed: true)
+        }
+        var failed = false
+        let values: [Any?] = array.map { item in
+            if CFGetTypeID(item as CFTypeRef) == AXValueGetTypeID() {
+                let wrapped = item as! AXValue
+                if AXValueGetType(wrapped) == .axError {
+                    var code = AXError.success
+                    AXValueGetValue(wrapped, .axError, &code)
+                    // Absent optional attributes and leaf children are ordinary. Communication
+                    // failures or inaccessible nodes make the overall result inconclusive.
+                    if code != .attributeUnsupported && code != .noValue { failed = true }
+                    return nil
+                }
+            }
+            return item
+        }
+        return AttributeValues(values: values, failed: failed)
+    }
+}
+
 /// Endpoint comparison for status reads; action monitoring also observes transient changes.
 struct ReaderFocusSnapshot {
     let pid: pid_t?

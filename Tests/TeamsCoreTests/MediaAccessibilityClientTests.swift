@@ -101,6 +101,28 @@ final class MediaAccessibilityClientTests: XCTestCase {
         XCTAssertFalse(client.processMatches(pid: 123, launched: stub.expectedLaunch))
         XCTAssertEqual(stub.events, ["lookup", "terminated", "launch", "lookup", "terminated", "launch"])
     }
+
+    func testFocusSetsTimeoutAndPassesTheResultOn() {
+        for error in [AXError.success, .cannotComplete] {
+            let stub = MediaNativeReadStub()
+            stub.focusError = error
+            XCTAssertEqual(stub.client.focus(stub.element), error)
+            XCTAssertEqual(stub.events, ["timeout", "focus"])
+        }
+    }
+
+    func testEscapeIsOneKeyPressForTheGivenProcess() {
+        let stub = MediaNativeReadStub()
+        XCTAssertTrue(stub.client.postEscape(to: 456))
+        XCTAssertEqual(stub.events, ["key 53 down 456", "key 53 up 456"])
+    }
+
+    func testFailedKeyDownPostsNoKeyUp() {
+        let stub = MediaNativeReadStub()
+        stub.canPostKeys = false
+        XCTAssertFalse(stub.client.postEscape(to: 456))
+        XCTAssertEqual(stub.events, ["key 53 down 456"])
+    }
 }
 
 /// NSRunningApplication.current is only an identity token; all process properties and AX reads are scripted.
@@ -113,6 +135,8 @@ private final class MediaNativeReadStub {
     var launched: Date? = Date(timeIntervalSince1970: 100)
     var attribute: (CFTypeRef?, AXError) = (kCFBooleanTrue, .success)
     var actions: (CFArray?, AXError) = ([kAXPressAction] as CFArray, .success)
+    var focusError = AXError.success
+    var canPostKeys = true
     private(set) var events: [String] = []
 
     var client: SystemMediaAccessibilityClient {
@@ -140,6 +164,13 @@ private final class MediaNativeReadStub {
             XCTAssertTrue(CFEqual(element, self.element))
             self.events.append("actions")
             return self.actions
+        }, setFocused: { element in
+            XCTAssertTrue(CFEqual(element, self.element))
+            self.events.append("focus")
+            return self.focusError
+        }, postKey: { key, down, pid in
+            self.events.append("key \(key) \(down ? "down" : "up") \(pid)")
+            return self.canPostKeys
         }))
     }
 }

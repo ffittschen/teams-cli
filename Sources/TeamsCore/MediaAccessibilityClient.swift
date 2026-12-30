@@ -16,6 +16,11 @@ protocol MediaAccessibilityClient {
     func canPress(_ element: AXUIElement) -> Bool
     func value(_ element: AXUIElement, _ name: String) -> CFTypeRef?
     func press(_ element: AXUIElement) -> AXError
+    func reactionMenu(in window: AXUIElement, timeout: TimeInterval) -> ReactionMenuRead
+    /// Moves Teams' own keyboard focus. Never activates Teams.
+    func focus(_ element: AXUIElement) -> AXError
+    /// Posts one Escape to this process only. Returns false if the event could not be created.
+    func postEscape(to pid: pid_t) -> Bool
 }
 
 struct SystemMediaAccessibilityClient: MediaAccessibilityClient {
@@ -58,5 +63,19 @@ struct SystemMediaAccessibilityClient: MediaAccessibilityClient {
 
     func press(_ element: AXUIElement) -> AXError {
         AXUIElementPerformAction(element, kAXPressAction as CFString)
+    }
+
+    func reactionMenu(in window: AXUIElement, timeout: TimeInterval) -> ReactionMenuRead {
+        ReactionMenuReader(environment: .live).read(window: window, timeout: timeout)
+    }
+
+    func focus(_ element: AXUIElement) -> AXError {
+        environment.setMessagingTimeout(element, 0.25)
+        return environment.setFocused(element)
+    }
+
+    func postEscape(to pid: pid_t) -> Bool {
+        let escape: CGKeyCode = 53
+        return environment.postKey(escape, true, pid) && environment.postKey(escape, false, pid)
     }
 }

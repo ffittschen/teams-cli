@@ -454,6 +454,11 @@ private final class CallEndAccessibilityStub: MediaAccessibilityClient {
 
     init(_ snapshots: [TeamsSnapshot]) { self.snapshots = snapshots }
 
+    var menu = ReactionMenuSimulation()
+    func reactionMenu(in window: AXUIElement, timeout: TimeInterval) -> ReactionMenuRead { menu.read() }
+    func focus(_ element: AXUIElement) -> AXError { menu.focus(element) }
+    func postEscape(to pid: pid_t) -> Bool { menu.postEscape(to: pid) }
+
     func read(control: MediaControl, timeout: TimeInterval) throws -> TeamsSnapshot {
         controls.append(control)
         timeouts.append(timeout)

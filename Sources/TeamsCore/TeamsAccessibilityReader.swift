@@ -337,32 +337,8 @@ public final class TeamsAccessibilityReader {
                             scanTimings: AccessibilityDiscoveryTimings?, branch: Int) -> AttributeValues {
         timings?.increment("attribute_calls")
         timings?.increment("batch_attribute_calls")
-        let (raw, error) = timings.measureAggregate(group, record: { duration in
+        return timings.measureAggregate(group, record: { duration in
             scanTimings?.recordRequest(group, durationMS: duration, branch: branch)
-        }) { environment.copyAttributes(element, names) }
-        guard error == .success, let array = raw as? [Any], array.count == names.count else {
-            return AttributeValues(values: Array(repeating: nil, count: names.count), failed: true)
-        }
-        var failed = false
-        let values: [Any?] = array.map { item in
-            if CFGetTypeID(item as CFTypeRef) == AXValueGetTypeID() {
-                let wrapped = item as! AXValue
-                if AXValueGetType(wrapped) == .axError {
-                    var code = AXError.success
-                    AXValueGetValue(wrapped, .axError, &code)
-                    // Absent optional attributes and leaf children are ordinary. Communication
-                    // failures or inaccessible nodes make the overall result inconclusive.
-                    if code != .attributeUnsupported && code != .noValue { failed = true }
-                    return nil
-                }
-            }
-            return item
-        }
-        return AttributeValues(values: values, failed: failed)
+        }) { environment.attributes(element, names) }
     }
-}
-
-private struct AttributeValues {
-    let values: [Any?]
-    let failed: Bool
 }

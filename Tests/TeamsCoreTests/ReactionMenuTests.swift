@@ -1,0 +1,314 @@
+import AppKit
+import ApplicationServices
+import XCTest
+@testable import TeamsCore
+
+final class ReactionMenuTests: XCTestCase {
+    func testOpensPressesOnceAndCloses() throws {
+        let client = MenuClient()
+        try press(client)
+        XCTAssertEqual(client.menu.openerPresses.count, 1)
+        XCTAssertEqual(client.menu.pressed, [client.menu.button("heart-button")])
+        XCTAssertEqual(client.menu.focused, [client.menu.button("like-button")])
+        XCTAssertEqual(client.menu.escapes, [123])
+        XCTAssertFalse(client.menu.isOpen)
+    }
+
+    func testSettlesBeforeAndAfterThePress() throws {
+        let client = MenuClient()
+        var openedAt: TimeInterval?, pressedAt: TimeInterval?
+        client.menu.onOpen = { openedAt = client.uptime }
+        client.menu.onButtonPress = { _ in pressedAt = client.uptime }
+        client.onEscape = { XCTAssertGreaterThanOrEqual(client.uptime - pressedAt!, 0.299) }
+        try press(client)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(pressedAt) - XCTUnwrap(openedAt), 0.299)
+        XCTAssertEqual(client.menu.escapes.count, 1)
+    }
+
+    func testOpensOnSecondPress() throws {
+        let client = MenuClient()
+        client.menu.opensOnPress = 2
+        try press(client)
+        XCTAssertEqual(client.menu.openerPresses.count, 2)
+        XCTAssertGreaterThanOrEqual(client.menu.openerPresses[1] - client.menu.openerPresses[0], 1.199)
+        XCTAssertEqual(client.menu.pressed.count, 1)
+        XCTAssertEqual(client.menu.escapes.count, 1)
+    }
+
+    func testFailedOpenerPressCountsAsAttemptButTheReadDecides() throws {
+        let client = MenuClient()
+        client.openerError = .cannotComplete
+        try press(client)
+        XCTAssertEqual(client.menu.openerPresses.count, 1)
+        XCTAssertEqual(client.menu.pressed.count, 1)
+    }
+
+    func testMenuThatNeverOpensIsRejected() {
+        let client = MenuClient()
+        client.menu.opensOnPress = nil
+        assertRejected("reaction_menu_unavailable") { try press(client) }
+        XCTAssertEqual(client.menu.openerPresses.count, 3)
+        XCTAssertTrue(client.menu.pressed.isEmpty)
+        XCTAssertTrue(client.menu.escapes.isEmpty)
+    }
+
+    func testMenuThatOpensAfterTheLastWaitIsStillClosed() throws {
+        let client = MenuClient()
+        client.readDuration = 0.1
+        client.menu.opensOnPress = 3
+        client.menu.openDelay = 1.15
+        try press(client, deadline: 100)
+        XCTAssertEqual(client.menu.openerPresses.count, 3)
+        XCTAssertEqual(client.menu.pressed.count, 1)
+        XCTAssertEqual(client.menu.escapes.count, 1)
+        XCTAssertFalse(client.menu.isOpen)
+    }
+
+    func testMenuThatClosesWhileSettlingIsOpenedAgain() throws {
+        let client = MenuClient()
+        var reads = 0
+        client.menu.override = { menu in
+            guard menu.openerPresses.count == 1, menu.isOpen else { return nil }
+            reads += 1
+            return reads == 1 ? nil : .closed(callControls: true)
+        }
+        try press(client)
+        XCTAssertEqual(client.menu.openerPresses.count, 2)
+        XCTAssertEqual(client.menu.pressed.count, 1)
+    }
+
+    func testMissingButtonIsRejectedAfterCleanup() {
+        for duplicate in [false, true] {
+            let client = MenuClient()
+            client.menu.buttons["heart-button"] = duplicate ? [element(60), element(61)] : nil
+            assertRejected("reaction_unavailable") { try press(client) }
+            XCTAssertTrue(client.menu.pressed.isEmpty)
+            XCTAssertEqual(client.menu.escapes.count, 1)
+        }
+    }
+
+    func testDisabledButtonIsRejectedAfterCleanup() {
+        let client = MenuClient()
+        client.ready = false
+        assertRejected("control_unavailable") { try press(client) }
+        XCTAssertTrue(client.menu.pressed.isEmpty)
+        XCTAssertEqual(client.menu.escapes.count, 1)
+    }
+
+    func testValidationReasonIsRejectedAfterCleanup() {
+        let client = MenuClient()
+        assertRejected("hand_state_changed") {
+            try press(client, validate: {
+                XCTAssertEqual($0, client.menu.button("heart-button"))
+                return "hand_state_changed"
+            })
+        }
+        XCTAssertTrue(client.menu.pressed.isEmpty)
+        XCTAssertEqual(client.menu.escapes.count, 1)
+    }
+
+    func testFocusChangeBeforePressIsRejectedAfterCleanup() {
+        for (focus, reason) in [(false, "focus_changed"), (nil, "focus_unavailable")] as [(Bool?, String)] {
+            let client = MenuClient()
+            client.focus = focus
+            assertRejected(reason) { try press(client) }
+            XCTAssertTrue(client.menu.pressed.isEmpty)
+            XCTAssertEqual(client.menu.escapes.count, 1)
+        }
+    }
+
+    func testPressErrorStillClosesMenu() {
+        let client = MenuClient()
+        client.pressError = .cannotComplete
+        XCTAssertThrowsError(try press(client)) {
+            XCTAssertEqual(($0 as? MenuPressFailed)?.code, AXError.cannotComplete.rawValue)
+        }
+        XCTAssertEqual(client.menu.pressed.count, 1)
+        XCTAssertEqual(client.menu.escapes.count, 1)
+        XCTAssertFalse(client.menu.isOpen)
+    }
+
+    func testEscapeIsRetriedWhileMenuStaysOpen() throws {
+        let client = MenuClient()
+        client.menu.closesOnEscape = 3
+        try press(client)
+        XCTAssertEqual(client.menu.escapes, [123, 123, 123])
+        XCTAssertEqual(client.menu.pressed.count, 1)
+    }
+
+    func testMenuThatStaysOpenReportsCleanupFailure() {
+        for attempted in [true, false] {
+            let client = MenuClient()
+            client.menu.closesOnEscape = nil
+            if !attempted { client.menu.buttons["heart-button"] = nil }
+            assertCleanupFailed(attempted: attempted) { try press(client) }
+            XCTAssertEqual(client.menu.escapes.count, 3)
+        }
+    }
+
+    func testMenuClosedByTeamsNeedsNoEscape() throws {
+        let client = MenuClient()
+        client.menu.closesOnButtonPress = true
+        try press(client)
+        XCTAssertEqual(client.menu.pressed.count, 1)
+        XCTAssertTrue(client.menu.escapes.isEmpty)
+        XCTAssertTrue(client.menu.focused.isEmpty)
+    }
+
+    func testUnconfirmedMenuNeverGetsEscape() {
+        let client = MenuClient()
+        client.menu.override = { $0.pressed.isEmpty ? nil : .unavailable }
+        assertCleanupFailed(attempted: true) { try press(client) }
+        XCTAssertTrue(client.menu.escapes.isEmpty)
+    }
+
+    func testMenuThatCannotBeReadAfterOpeningIsReported() {
+        let client = MenuClient()
+        client.menu.override = { $0.openerPresses.isEmpty ? nil : .unavailable }
+        assertCleanupFailed(attempted: false) { try press(client) }
+        XCTAssertTrue(client.menu.pressed.isEmpty)
+        XCTAssertTrue(client.menu.escapes.isEmpty)
+    }
+
+    func testReplacedProcessNeverGetsEscape() {
+        let client = MenuClient()
+        client.menu.onButtonPress = { _ in client.sameProcess = false }
+        assertCleanupFailed(attempted: true) { try press(client) }
+        XCTAssertTrue(client.menu.escapes.isEmpty)
+        XCTAssertTrue(client.menu.focused.isEmpty)
+    }
+
+    func testReplacedProcessBeforeOpeningIsRejected() {
+        let client = MenuClient()
+        client.sameProcess = false
+        assertRejected("target_changed") { try press(client) }
+        XCTAssertTrue(client.menu.openerPresses.isEmpty)
+    }
+
+    func testFailedFocusNeverPostsEscape() {
+        let client = MenuClient()
+        client.focusError = .cannotComplete
+        assertCleanupFailed(attempted: true) { try press(client) }
+        XCTAssertTrue(client.menu.escapes.isEmpty)
+    }
+
+    func testEscapeWithoutLikeFocusesFirstMenuButton() throws {
+        let client = MenuClient()
+        client.menu.buttons["like-button"] = nil
+        try press(client)
+        XCTAssertEqual(client.menu.focused, [client.menu.button("heart-button")])
+        XCTAssertEqual(client.menu.escapes.count, 1)
+    }
+
+    func testExpiredDeadlineStillClosesOpenMenu() {
+        let client = MenuClient()
+        client.menu.onOpen = { client.uptime += 20 }
+        assertRejected("preflight_failed") { try press(client) }
+        XCTAssertTrue(client.menu.pressed.isEmpty)
+        XCTAssertEqual(client.menu.escapes.count, 1)
+        XCTAssertFalse(client.menu.isOpen)
+    }
+
+    func testExpiredDeadlineBeforeOpeningPressesNothing() {
+        let client = MenuClient()
+        assertRejected("preflight_failed") { try press(client, deadline: 0) }
+        XCTAssertTrue(client.menu.openerPresses.isEmpty)
+    }
+
+    func testWaitsForCallControlsAfterClosing() throws {
+        for controlsReturn in [true, false] {
+            let client = MenuClient()
+            var closedReads = 0
+            client.menu.override = { menu in
+                guard !menu.escapes.isEmpty else { return nil }
+                closedReads += 1
+                return .closed(callControls: controlsReturn && closedReads == 4)
+            }
+            try press(client)
+            if controlsReturn { XCTAssertEqual(closedReads, 4) }
+        }
+    }
+
+    func testMenuThatReopensWhileWaitingForCallControlsIsReported() {
+        let client = MenuClient()
+        var closedReads = 0
+        client.menu.override = { menu in
+            guard !menu.escapes.isEmpty else { return nil }
+            closedReads += 1
+            return closedReads == 1 ? .closed(callControls: false) : .open(menu.buttons)
+        }
+        assertCleanupFailed(attempted: true) { try press(client) }
+    }
+
+    private func element(_ id: pid_t) -> AXUIElement { AXUIElementCreateApplication(id) }
+
+    private func press(_ client: MenuClient, deadline: TimeInterval = 8,
+                       validate: (AXUIElement) -> String? = { _ in nil }) throws {
+        let menu = ReactionMenu(accessibility: client, checkFocus: { client.focus },
+                                wait: { client.uptime += $0 }, deadline: deadline)
+        let target = ReactionMenuTarget(pid: 123, launched: MenuClient.launched, window: element(10), opener: client.menu.opener)
+        try menu.press("heart-button", missingReason: "reaction_unavailable", in: target, validate: validate)
+    }
+
+    private func assertRejected(_ reason: String, file: StaticString = #filePath, line: UInt = #line,
+                                _ body: () throws -> Void) {
+        XCTAssertThrowsError(try body(), file: file, line: line) {
+            XCTAssertEqual(($0 as? MediaPressRejected)?.reason, reason, "\($0)", file: file, line: line)
+        }
+    }
+
+    private func assertCleanupFailed(attempted: Bool, file: StaticString = #filePath, line: UInt = #line,
+                                     _ body: () throws -> Void) {
+        XCTAssertThrowsError(try body(), file: file, line: line) {
+            XCTAssertEqual(($0 as? MenuCleanupFailed)?.attempted, attempted, "\($0)", file: file, line: line)
+        }
+    }
+}
+
+private final class MenuClient: MediaAccessibilityClient {
+    static let launched = Date(timeIntervalSince1970: 1)
+    let menu = ReactionMenuSimulation()
+    var uptime: TimeInterval = 0
+    var readDuration: TimeInterval = 0
+    var ready = true
+    var sameProcess = true
+    var focus: Bool? = true
+    var openerError = AXError.success
+    var pressError = AXError.success
+    var focusError = AXError.success
+    var onEscape: (() -> Void)?
+
+    init() { menu.now = { [unowned self] in uptime } }
+
+    func read(control: MediaControl, timeout: TimeInterval) throws -> TeamsSnapshot {
+        XCTFail("The menu session never scans for calls")
+        throw TeamsReadError.notRunning
+    }
+
+    func generation(of application: NSRunningApplication) -> MediaProcessGeneration? { nil }
+    func processMatches(pid: pid_t, launched: Date) -> Bool { sameProcess && pid == 123 && launched == Self.launched }
+    func canPress(_ element: AXUIElement) -> Bool { ready }
+    func value(_ element: AXUIElement, _ name: String) -> CFTypeRef? { nil }
+
+    func press(_ element: AXUIElement) -> AXError {
+        XCTAssertTrue(menu.press(element))
+        return CFEqual(element, menu.opener) ? openerError : pressError
+    }
+
+    func reactionMenu(in window: AXUIElement, timeout: TimeInterval) -> ReactionMenuRead {
+        XCTAssertEqual(window, AXUIElementCreateApplication(10))
+        let result = menu.read()
+        uptime += readDuration
+        return result
+    }
+
+    func focus(_ element: AXUIElement) -> AXError {
+        guard focusError == .success else { return focusError }
+        return menu.focus(element)
+    }
+
+    func postEscape(to pid: pid_t) -> Bool {
+        onEscape?()
+        return menu.postEscape(to: pid)
+    }
+}

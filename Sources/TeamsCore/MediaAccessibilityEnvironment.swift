@@ -1,7 +1,7 @@
 import AppKit
 import ApplicationServices
 
-/// Native reads used by press eligibility and process identity checks.
+/// Native calls used by press eligibility, process identity checks and closing the React menu.
 struct MediaAccessibilityEnvironment {
     let runningApplication: (pid_t) -> NSRunningApplication?
     let isTerminated: (NSRunningApplication) -> Bool
@@ -9,6 +9,9 @@ struct MediaAccessibilityEnvironment {
     let setMessagingTimeout: (AXUIElement, Float) -> Void
     let copyAttribute: (AXUIElement, String) -> (CFTypeRef?, AXError)
     let copyActionNames: (AXUIElement) -> (CFArray?, AXError)
+    let setFocused: (AXUIElement) -> AXError
+    /// Key code, down or up, receiving process. Returns false if the event could not be created.
+    let postKey: (CGKeyCode, Bool, pid_t) -> Bool
 
     static var live: Self {
         Self(runningApplication: { NSRunningApplication(processIdentifier: $0) },
@@ -23,6 +26,14 @@ struct MediaAccessibilityEnvironment {
             var actions: CFArray?
             let error = AXUIElementCopyActionNames(element, &actions)
             return (actions, error)
+        }, setFocused: { element in
+            AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        }, postKey: { key, down, pid in
+            guard let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down) else { return false }
+            // Modifiers the user holds for another app must not turn this into a shortcut.
+            event.flags = []
+            event.postToPid(pid)
+            return true
         })
     }
 }

@@ -133,6 +133,7 @@ final class CommandAccessibilityStub: MediaAccessibilityClient {
     var onRead: (() -> Void)?
     var onValueRead: (() -> Void)?
     var onPress: (() -> Void)?
+    let menu = ReactionMenuSimulation()
     private var current: CommandFrame
     private(set) var reads: [(control: MediaControl, timeout: TimeInterval)] = []
     private(set) var pressed: [AXUIElement] = []
@@ -143,6 +144,7 @@ final class CommandAccessibilityStub: MediaAccessibilityClient {
         precondition(!frames.isEmpty)
         self.frames = frames
         current = frames[0]
+        menu.now = { [unowned self] in uptime }
     }
 
     func read(control: MediaControl, timeout: TimeInterval) throws -> TeamsSnapshot {
@@ -170,8 +172,16 @@ final class CommandAccessibilityStub: MediaAccessibilityClient {
         return (directValues[element]?[name] ?? current.values[element]?[name]).map { $0 as CFString }
     }
 
+    func reactionMenu(in window: AXUIElement, timeout: TimeInterval) -> ReactionMenuRead { menu.read() }
+    func focus(_ element: AXUIElement) -> AXError { menu.focus(element) }
+    func postEscape(to pid: pid_t) -> Bool {
+        record("escape")
+        return menu.postEscape(to: pid)
+    }
+
     func press(_ element: AXUIElement) -> AXError {
         record("press")
+        if menu.press(element) { return pressError }
         pressed.append(element)
         readsAtPress = reads.count
         onPress?()

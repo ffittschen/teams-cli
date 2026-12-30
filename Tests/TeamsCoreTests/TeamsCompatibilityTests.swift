@@ -205,6 +205,12 @@ final class TeamsCompatibilityTests: XCTestCase {
                     if scenario == "empty_actions" { return ([] as CFArray, .success) }
                     if scenario == "other_actions" { return (["AXShowMenu"] as CFArray, .success) }
                     return ([kAXPressAction] as CFArray, .success)
+                }, setFocused: { _ in
+                    XCTFail("The probe is read-only")
+                    return .cannotComplete
+                }, postKey: { _, _, _ in
+                    XCTFail("The probe is read-only")
+                    return false
                 })
             let actual = CompatibilityCapability.read(element, environment: environment)
             var expected: CompatibilityVerdict = .inconclusive
@@ -223,7 +229,13 @@ final class TeamsCompatibilityTests: XCTestCase {
             let native = MediaAccessibilityEnvironment(
                 runningApplication: { _ in nil }, isTerminated: { _ in false }, launchDate: { _ in nil },
                 setMessagingTimeout: { _, _ in }, copyAttribute: { _, _ in (kCFBooleanTrue, .success) },
-                copyActionNames: { _ in ([] as CFArray, .success) })
+                copyActionNames: { _ in ([] as CFArray, .success) }, setFocused: { _ in
+                    XCTFail("The probe is read-only")
+                    return .cannotComplete
+                }, postKey: { _, _, _ in
+                    XCTFail("The probe is read-only")
+                    return false
+                })
             var subject = probe(stub)
             subject.capabilities = { CompatibilityCapability.read($0, environment: native) }
             let report = subject.run(metadata: [:])
