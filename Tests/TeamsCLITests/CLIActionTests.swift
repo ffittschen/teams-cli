@@ -137,6 +137,56 @@ final class CLIActionTests: XCTestCase {
         XCTAssertEqual(result.stderr, "Reason: multiple_call_windows\nWindow 2: active\nWindow 5: active\n")
     }
 
+    func testPressedReactionReportsNoVerifiedChange() throws {
+        let stub = CLIStub()
+        stub.reaction = ReactionResult(state: .pressed, reason: nil, actionAttempted: true, focusUnchanged: true, windows: [7],
+                                       excludedWindows: [ExcludedWindow(window: 12, reason: "on_hold")], success: true)
+        let result = stub.run(["reaction", "send", "love", "--json"])
+        XCTAssertEqual(result.code, 0)
+        try assertCLIJSON(result, equals: ["reaction": "pressed", "action": "send", "changed": NSNull(),
+                                          "action_attempted": true, "success": true, "focus_unchanged": true,
+                                          "windows": [["window": 7, "state": "active"]],
+                                          "excluded_windows": [["window": 12, "reason": "on_hold"]]])
+        let text = CLIStub().run(["reaction", "send", "love"])
+        XCTAssertEqual(text.code, 0)
+        XCTAssertEqual(text.stdout, "pressed\n")
+        XCTAssertEqual(text.stderr, "")
+    }
+
+    func testRefusedAndUncertainReactionsReturnSix() throws {
+        for (reason, attempted) in [("reaction_unavailable", false), ("menu_cleanup_failed", false),
+                                    ("menu_cleanup_failed", true), ("action_outcome_unknown", true)] {
+            let stub = CLIStub()
+            stub.reaction = ReactionResult(state: .unknown, reason: reason, actionAttempted: attempted, focusUnchanged: true,
+                                           windows: [7], excludedWindows: [], success: false)
+            let result = stub.run(["reaction", "send", "like", "--json"])
+            XCTAssertEqual(result.code, 6)
+            try assertCLIJSON(result, equals: ["reaction": "unknown", "reason": reason, "action": "send",
+                                              "changed": attempted ? NSNull() : false as Any,
+                                              "action_attempted": attempted, "success": false, "focus_unchanged": true,
+                                              "windows": [["window": 7, "state": "active"]], "excluded_windows": []])
+        }
+    }
+
+    func testHandMenuCleanupFailureReturnsSix() throws {
+        let stub = CLIStub()
+        stub.useActionResults(success: false, changed: nil, attempted: true, focus: true,
+                              reason: "menu_cleanup_failed", unknown: true)
+        let result = stub.run(["hand", "raise", "--json"])
+        XCTAssertEqual(result.code, 6)
+        XCTAssertEqual(try cliJSON(result)["reason"] as? String, "menu_cleanup_failed")
+    }
+
+    func testAmbiguousReactionTextListsWindowsWithoutStatusSelectionAdvice() {
+        let stub = CLIStub()
+        stub.reaction = ReactionResult(state: .ambiguous, reason: "multiple_call_windows", actionAttempted: false,
+                                       focusUnchanged: true, windows: [2, 5], excludedWindows: [], success: false)
+        let result = stub.run(["reaction", "send", "like"])
+        XCTAssertEqual(result.code, 6)
+        XCTAssertEqual(result.stdout, "ambiguous\n")
+        XCTAssertEqual(result.stderr, "Reason: multiple_call_windows\nWindow 2: active\nWindow 5: active\n")
+    }
+
     func testJSONEscapesReasonTextWithoutAddingDiagnosticsOrChangingItsValue() throws {
         let stub = CLIStub()
         let reason = "échec \"quoted\"\nsecond line\\path"

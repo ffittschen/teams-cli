@@ -95,6 +95,55 @@ final class CLIArgumentTests: XCTestCase {
         }
     }
 
+    func testEveryReactionKindIsDispatched() throws {
+        for kind in ["like", "love", "applause", "laugh", "surprised"] {
+            for flags in [[], ["--json"]] {
+                let stub = CLIStub()
+                XCTAssertEqual(stub.run(["reaction", "send", kind] + flags).code, 0)
+                XCTAssertEqual(stub.calls, ["reaction:\(kind)"])
+            }
+        }
+    }
+
+    func testInvalidReactionCommandsAreRejectedBeforeDispatch() {
+        for arguments in [["reaction"], ["reaction", "send"], ["reaction", "send", "wow"], ["reaction", "send", "LIKE"],
+                          ["reaction", "send", "--json"], ["reaction", "like"], ["reaction", "status"], ["reaction", "toggle"],
+                          ["reaction", "send", "like", "--window", "1"], ["reaction", "send", "like", "--timings"],
+                          ["reaction", "send", "like", "love"], ["reaction", "send", "like", "--json", "--json"],
+                          ["hand", "send", "like"], ["hand", "send"], ["mic", "mute", "like"]] {
+            assertInvalid(arguments)
+        }
+    }
+
+    func testReactionHelpDoesNotInvokeHandlers() {
+        let expectedHelp = CLIStub().run(["--help"]).stdout
+        for command in [["reaction"], ["reaction", "send"], ["reaction", "send", "like"]] {
+            for flag in ["--help", "-h"] {
+                let stub = CLIStub()
+                let result = stub.run(command + [flag])
+                XCTAssertEqual(result.code, 0, "\(command)")
+                XCTAssertEqual(result.stdout, expectedHelp)
+                XCTAssertEqual(stub.calls, [])
+            }
+        }
+        for arguments in [["reaction", "send", "wow", "--help"], ["reaction", "status", "--help"], ["hand", "send", "--help"],
+                          ["mic", "mute", "like", "--help"], ["reaction", "send", "like", "--json", "--help"]] {
+            assertInvalid(arguments)
+        }
+    }
+
+    func testHelpDocumentsReactionsAndTheEscapeException() {
+        let help = CLIStub().run(["--help"]).stdout
+        for line in ["teams-cli reaction send <like|love|applause|laugh|surprised> [--json]",
+                     "Reaction send reports pressed: Teams gives no sign that a reaction was sent.",
+                     "Hand and reaction commands open Teams' React menu if the button is not in the bar.",
+                     "Never explicitly activates Teams or shows permission dialogs. Sends no keys, except",
+                     "Escape to the Teams process to close a React menu it opened."] {
+            XCTAssertTrue(help.contains(line), line)
+        }
+        XCTAssertFalse(help.contains("Never explicitly activates Teams, sends keys"))
+    }
+
     func testUnknownAndDuplicateFlagsAreRejected() {
         for suffix in [["--json", "--json"], ["--window", "1", "--window", "2"],
                        ["--window", "1", "--json", "--window", "1"], ["--verbose"],

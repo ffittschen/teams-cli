@@ -11,10 +11,12 @@ Usage: teams-cli mic status [--json] [--window N]
        teams-cli hand status [--json] [--window N]
        teams-cli hand <raise|lower|toggle> [--json]
        teams-cli call end [--json]
+       teams-cli reaction send <like|love|applause|laugh|surprised> [--json]
        teams-cli --version
 
 Status output: mic = muted/unmuted; camera = on/off; hand = raised/lowered.
 Call end reports ended after verified closure of the selected call window.
+Reaction send reports pressed: Teams gives no sign that a reaction was sent.
 Inconclusive reads report unknown or ambiguous, with a reason.
 
 Hand status reads your own hand and does not raise or lower it.
@@ -24,7 +26,9 @@ Call end leaves your call; Teams may change focus when the call window closes.
 Calls on hold are excluded, including when selected with --window.
 A recognized compact preview is excluded when Teams also exposes its full meeting window.
 A lone recognized preview reports only_call_preview.
-Never explicitly activates Teams, sends keys, or shows permission dialogs.
+Hand and reaction commands open Teams' React menu if the button is not in the bar.
+Never explicitly activates Teams or shows permission dialogs. Sends no keys, except
+Escape to the Teams process to close a React menu it opened.
 
   --json       Print machine-readable status and per-window results.
   --timings    Mic/camera toggle only: emit a JSON timing record on stderr.
@@ -38,12 +42,14 @@ Exit codes: 0 help, version, known state, or verified action;
             64 invalid arguments.
 """
 
-private enum MediaCommand: String { case mic, camera, call, hand }
-private enum Operation: String { case status, mute, unmute, toggle, on, off, end, raise, lower }
+private enum MediaCommand: String { case mic, camera, call, hand, reaction }
+private enum Operation: String { case status, mute, unmute, toggle, on, off, end, raise, lower, send }
 
 private struct Options {
     let media: MediaCommand
     let operation: Operation
+    /// Set for `reaction send` only.
+    let reaction: ReactionKind?
     var json = false
     var timings = false
     var window: Int?
@@ -54,12 +60,19 @@ private struct Options {
         switch (media, operation) {
         case (.mic, .status), (.camera, .status), (.hand, .status), (.mic, .toggle), (.camera, .toggle),
              (.mic, .mute), (.mic, .unmute), (.camera, .on), (.camera, .off), (.call, .end),
-             (.hand, .raise), (.hand, .lower), (.hand, .toggle): break
+             (.hand, .raise), (.hand, .lower), (.hand, .toggle), (.reaction, .send): break
         default: throw UsageError.invalid
         }
         self.media = media
         self.operation = operation
         var index = 2
+        if operation == .send {
+            guard arguments.count > index, let kind = ReactionKind(rawValue: arguments[index]) else { throw UsageError.invalid }
+            reaction = kind
+            index += 1
+        } else {
+            reaction = nil
+        }
         while index < arguments.count {
             switch arguments[index] {
             case "--json":
@@ -103,7 +116,7 @@ private struct Output: Encodable {
     var success: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case microphone, camera, call, hand, reason, windows, action, changed, success
+        case microphone, camera, call, hand, reaction, reason, windows, action, changed, success
         case focusUnchanged = "focus_unchanged"
         case excludedWindows = "excluded_windows"
         case actionAttempted = "action_attempted"
@@ -117,6 +130,7 @@ private struct Output: Encodable {
         case .camera: stateKey = .camera
         case .call: stateKey = .call
         case .hand: stateKey = .hand
+        case .reaction: stateKey = .reaction
         }
         try container.encode(state, forKey: stateKey)
         try container.encodeIfPresent(reason, forKey: .reason)
@@ -148,10 +162,7 @@ struct CommandRunner {
             return 0
         }
 
-        if let last = arguments.last, ["--help", "-h"].contains(last),
-           arguments.count == 1 ||
-            (arguments.count == 2 && MediaCommand(rawValue: arguments[0]) != nil) ||
-            (arguments.count == 3 && (try? Options(Array(arguments.prefix(2)))) != nil) {
+        if let last = arguments.last, ["--help", "-h"].contains(last), acceptsHelp(Array(arguments.dropLast())) {
             writeStdout(usage + "\n")
             return 0
         }
@@ -167,6 +178,13 @@ struct CommandRunner {
         try? timings?.emit(command: "\(options.media.rawValue) \(options.operation.rawValue)", exitCode: code,
                            write: writeTimings ?? writeStderr)
         return code
+    }
+
+    /// Help follows nothing, a command group, or a command without flags. The reaction kind can be left out.
+    private func acceptsHelp(_ command: [String]) -> Bool {
+        if command.isEmpty || command == ["reaction", "send"] { return true }
+        if command.count == 1 { return MediaCommand(rawValue: command[0]) != nil }
+        return !command.contains(where: { $0.hasPrefix("-") }) && (try? Options(command)) != nil
     }
 
     private func execute(_ options: Options, timings: CommandTimings?) -> Int32 {
@@ -205,6 +223,15 @@ struct CommandRunner {
                                     focusUnchanged: result.focusUnchanged, excludedWindows: result.excludedWindows,
                                     action: options.operation.rawValue, changed: result.changed,
                                     actionAttempted: result.actionAttempted, success: result.success)
+                case .reaction:
+                    guard let kind = options.reaction else { throw UsageError.invalid }
+                    let result = try handlers.sendReaction(kind)
+                    // Nothing in Teams confirms a reaction, so a press never counts as a verified change.
+                    output = Output(media: .reaction, state: result.state.rawValue, reason: result.reason,
+                                    windows: result.windows.map { WindowOutput(window: $0, state: CallState.active.rawValue) },
+                                    focusUnchanged: result.focusUnchanged, excludedWindows: result.excludedWindows,
+                                    action: options.operation.rawValue, changed: result.actionAttempted ? nil : false,
+                                    actionAttempted: result.actionAttempted, success: result.success)
                 }
                 return emit(output, json: options.json, timings: timings) ?? (output.success == true ? 0 : 6)
             }
@@ -213,7 +240,7 @@ struct CommandRunner {
             case .mic: control = .microphone
             case .camera: control = .camera
             case .hand: control = .hand
-            case .call: throw UsageError.invalid
+            case .call, .reaction: throw UsageError.invalid
             }
             let snapshot = try handlers.readStatus(control)
             let windows = options.window.map { selected in snapshot.windows.filter { $0.index == selected } } ?? snapshot.windows
@@ -233,7 +260,7 @@ struct CommandRunner {
                 output = Output(media: .camera, state: assessment.state.rawValue, reason: assessment.reason,
                                 windows: assessment.windows.map { WindowOutput(window: $0.window, state: $0.state.rawValue) },
                                 focusUnchanged: snapshot.focusUnchanged, excludedWindows: assessment.excludedWindows)
-            case .call:
+            case .call, .reaction:
                 throw UsageError.invalid
             case .hand:
                 let assessment = HandClassifier.assess(windows, complete: snapshot.complete)
@@ -324,7 +351,7 @@ struct CommandRunner {
             if let reason = output.reason { stderr("Reason: \(reason)") }
             if output.state == "ambiguous" {
                 for window in output.windows { stderr("Window \(window.window): \(window.state)") }
-                if output.media != .call {
+                if output.media != .call && output.media != .reaction {
                     stderr("Use --window N to read one window. Indices can change when Teams windows open or close.")
                 }
             }

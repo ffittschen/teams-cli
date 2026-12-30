@@ -49,7 +49,7 @@ No labels, titles, or participant data are recorded.
 
 Discovery `aggregates` group native batch requests into `node_attributes`,
 `button_identifiers`, `main_window_identifiers`, `preview_identifiers`, `control_labels`, and (for hand
-discovery) `image_labels`.
+discovery) `image_labels` and `custom_content`.
 Each present group has `count` and summed `duration_ms`, including failed requests.
 These durations are already included in discovery and exclude attribute decoding,
 traversal, focus checks, and single-attribute requests. Aggregation avoids a span

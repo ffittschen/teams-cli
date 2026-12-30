@@ -11,7 +11,8 @@ WebView-helper role read to make the Accessibility tree available.
 1. Restart Teams after updating it, so the running process corresponds to the app
    bundle version recorded in the report.
 2. Keep the Teams main window open and join exactly one non-held call. Keep your
-   own video tile visible; it supplies hand-state evidence, even with camera off.
+   own video tile visible if you can; the hand state falls back to it when the hand
+   and React buttons carry no recognized description.
 3. Run from a terminal with Accessibility permission. Keep focus still while the
    check runs; Teams can stay in the background.
 
@@ -21,8 +22,8 @@ bash scripts/check-teams-compatibility.sh --language en
 
 Supply the Teams UI language, such as `en` or `it`. The tool does not infer the
 language from macOS settings; without this flag it records `unknown`. Existing
-language limitations still apply, particularly the English self-video description
-required for hand status.
+language limitations still apply, particularly the English descriptions required
+for hand status.
 
 The first run compiles a separate Swift diagnostic; subsequent runs reuse it until
 its sources, compiler, SDK path, or architecture change. Swift 6+ and the Command
