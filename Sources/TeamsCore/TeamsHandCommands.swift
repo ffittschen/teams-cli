@@ -52,7 +52,8 @@ private final class AccessibilityHandBackend: HandBackend {
                                 deadline: accessibility.uptime + 8)
         native = NativeMediaBackend(control: .hand, accessibility: accessibility, checkFocus: checkFocus,
                                     stateChangedReason: "hand_state_changed",
-                                    classify: HandClassifier.assess, pressThroughMenu: { target, expectedState in
+                                    classify: HandClassifier.assess,
+                                    cursor: TextCursor(accessibility: accessibility, wait: wait), pressThroughMenu: { target, expectedState in
             try menu.press(MediaControl.hand.rawValue, missingReason: "hand_control_missing", in: target) { button in
                 // The hand may have changed since the last scan, for example on another device.
                 let hand = MediaButtonSnapshot.read(control: .hand) { accessibility.value(button, $0) }

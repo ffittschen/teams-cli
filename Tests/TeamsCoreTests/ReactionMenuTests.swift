@@ -43,6 +43,17 @@ final class ReactionMenuTests: XCTestCase {
         XCTAssertEqual(client.menu.pressed.count, 1)
     }
 
+    func testTypingIsRefusedBeforeEachReactPress() {
+        for presses in 0...1 {
+            let client = MenuClient()
+            client.menu.opensOnPress = nil
+            client.typing = { client, _ in client.menu.openerPresses.count == presses }
+            assertRejected("typing_in_teams") { try press(client) }
+            XCTAssertEqual(client.menu.openerPresses.count, presses)
+            XCTAssertTrue(client.menu.pressed.isEmpty)
+        }
+    }
+
     func testMenuThatNeverOpensIsRejected() {
         let client = MenuClient()
         client.menu.opensOnPress = nil
@@ -343,6 +354,7 @@ private final class MenuClient: MediaAccessibilityClient {
     var pressError = AXError.success
     var focusError = AXError.success
     var onEscape: (() -> Void)?
+    var typing: (MenuClient, Bool) -> Bool = { _, _ in false }
 
     init() { menu.now = { [unowned self] in uptime } }
 
@@ -371,6 +383,11 @@ private final class MenuClient: MediaAccessibilityClient {
     func focus(_ element: AXUIElement) -> AXError {
         guard focusError == .success else { return focusError }
         return menu.focus(element)
+    }
+
+    func isTyping(in pid: pid_t, textBoxFocused: Bool) -> Bool {
+        XCTAssertEqual(pid, 123)
+        return typing(self, textBoxFocused)
     }
 
     func postEscape(to pid: pid_t) -> Bool {

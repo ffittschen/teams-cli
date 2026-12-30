@@ -19,6 +19,9 @@ protocol MediaAccessibilityClient {
     func reactionMenu(in window: AXUIElement, timeout: TimeInterval) -> ReactionMenuRead
     /// Moves Teams' own keyboard focus. Never activates Teams.
     func focus(_ element: AXUIElement) -> AXError
+    /// Whether the user's typing goes into a text box of this process. `textBoxFocused` decides when
+    /// Teams is in front but does not tell which element has the focus.
+    func isTyping(in pid: pid_t, textBoxFocused: Bool) -> Bool
     /// Posts one Escape to this process only. Returns false if the event could not be created.
     func postEscape(to pid: pid_t) -> Bool
 }
@@ -72,6 +75,14 @@ struct SystemMediaAccessibilityClient: MediaAccessibilityClient {
     func focus(_ element: AXUIElement) -> AXError {
         environment.setMessagingTimeout(element, 0.25)
         return environment.setFocused(element)
+    }
+
+    func isTyping(in pid: pid_t, textBoxFocused: Bool) -> Bool {
+        guard environment.frontmostPID() == pid else { return false }
+        guard let focused = value(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute),
+              CFGetTypeID(focused) == AXUIElementGetTypeID(),
+              let role = value(focused as! AXUIElement, kAXRoleAttribute) as? String else { return textBoxFocused }
+        return role == "AXComboBox" || TextBoxHandle.roles.contains(role)
     }
 
     func postEscape(to pid: pid_t) -> Bool {

@@ -111,6 +111,38 @@ final class MediaAccessibilityClientTests: XCTestCase {
         }
     }
 
+    func testTypingNeedsTeamsInFrontAndATextBoxWithTheFocus() {
+        let element = AXUIElementCreateApplication(77)
+        for (frontmost, role, expected) in [
+            (456, "AXTextArea", true), (456, "AXTextField", true), (456, "AXComboBox", true), (456, "AXButton", false),
+            (123, "AXTextArea", false), (nil, "AXTextArea", false)
+        ] as [(pid_t?, String, Bool)] {
+            for textBoxFocused in [false, true] {
+                let stub = MediaNativeReadStub()
+                stub.frontmost = frontmost
+                stub.otherAttributes = [kAXFocusedUIElementAttribute: (element, .success), kAXRoleAttribute: (role as CFString, .success)]
+                XCTAssertEqual(stub.client.isTyping(in: 456, textBoxFocused: textBoxFocused), expected, "\(role)")
+            }
+        }
+    }
+
+    func testUnreadableFocusFallsBackToTheTextBoxOfTheCall() {
+        let element = AXUIElementCreateApplication(77)
+        let unreadable: [[String: (CFTypeRef?, AXError)]] = [
+            [kAXFocusedUIElementAttribute: (nil, .noValue)],
+            [kAXFocusedUIElementAttribute: ("text" as CFString, .success)],
+            [kAXFocusedUIElementAttribute: (element, .success), kAXRoleAttribute: (nil, .cannotComplete)]
+        ]
+        for attributes in unreadable {
+            for textBoxFocused in [false, true] {
+                let stub = MediaNativeReadStub()
+                stub.frontmost = 456
+                stub.otherAttributes = attributes
+                XCTAssertEqual(stub.client.isTyping(in: 456, textBoxFocused: textBoxFocused), textBoxFocused)
+            }
+        }
+    }
+
     func testEscapeIsOneKeyPressForTheGivenProcess() {
         let stub = MediaNativeReadStub()
         XCTAssertTrue(stub.client.postEscape(to: 456))
@@ -137,6 +169,9 @@ private final class MediaNativeReadStub {
     var actions: (CFArray?, AXError) = ([kAXPressAction] as CFArray, .success)
     var focusError = AXError.success
     var canPostKeys = true
+    var frontmost: pid_t?
+    /// Answers for elements other than `element`, by attribute.
+    var otherAttributes: [String: (CFTypeRef?, AXError)] = [:]
     private(set) var events: [String] = []
 
     var client: SystemMediaAccessibilityClient {
@@ -144,7 +179,7 @@ private final class MediaNativeReadStub {
             XCTAssertEqual(pid, 123)
             self.events.append("lookup")
             return self.exists ? self.application : nil
-        }, isTerminated: { application in
+        }, frontmostPID: { self.frontmost }, isTerminated: { application in
             XCTAssertTrue(application === self.application)
             self.events.append("terminated")
             return self.terminated
@@ -153,12 +188,13 @@ private final class MediaNativeReadStub {
             self.events.append("launch")
             return self.launched
         }, setMessagingTimeout: { element, timeout in
-            XCTAssertTrue(CFEqual(element, self.element))
+            XCTAssertTrue(CFEqual(element, self.element) || !self.otherAttributes.isEmpty)
             XCTAssertEqual(timeout, 0.25)
             self.events.append("timeout")
         }, copyAttribute: { element, name in
-            XCTAssertTrue(CFEqual(element, self.element))
             self.events.append(name)
+            if let other = self.otherAttributes[name] { return other }
+            XCTAssertTrue(CFEqual(element, self.element))
             return self.attribute
         }, copyActionNames: { element in
             XCTAssertTrue(CFEqual(element, self.element))

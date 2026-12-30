@@ -20,6 +20,7 @@ private struct MediaTargetHandle {
     var button: AXUIElement
     var hangup: AXUIElement
     var ownVideo: AXUIElement?
+    var textBoxes: [TextBoxHandle] = []
     /// The hand sits inside the React menu, and `button` is the React button that opens it.
     var isInMenu = false
     /// Teams rebuilds the bar after the menu was open. From then on the process and window identify the call.
@@ -61,6 +62,7 @@ final class NativeMediaBackend<Assessment, State: Equatable> {
     private let stateChangedReason: String
     private let timings: CommandTimings?
     private let pressThroughMenu: ((ReactionMenuTarget, State) throws -> Void)?
+    private let cursor: TextCursor
     private let deadline: TimeInterval
     private var target: MediaTargetHandle?
     /// Only the latest successful sample can authorize one dispatch attempt.
@@ -70,7 +72,7 @@ final class NativeMediaBackend<Assessment, State: Equatable> {
     init(control: MediaControl, accessibility: any MediaAccessibilityClient,
          checkFocus: @escaping () -> Bool?, stateChangedReason: String,
          classify: @escaping ([WindowSnapshot], Bool) -> Assessment,
-         timings: CommandTimings? = nil,
+         timings: CommandTimings? = nil, cursor: TextCursor? = nil,
          pressThroughMenu: ((ReactionMenuTarget, State) throws -> Void)? = nil,
          select: @escaping (Assessment) -> MediaSelection<State>?) {
         self.timings = timings
@@ -81,6 +83,7 @@ final class NativeMediaBackend<Assessment, State: Equatable> {
         self.select = select
         self.stateChangedReason = stateChangedReason
         self.pressThroughMenu = pressThroughMenu
+        self.cursor = cursor ?? TextCursor(accessibility: accessibility)
         deadline = accessibility.uptime + 8
     }
 
@@ -95,6 +98,8 @@ final class NativeMediaBackend<Assessment, State: Equatable> {
             timings?.detail("complete", String(snapshot.complete))
             return snapshot
         }
+        // Does nothing before the press.
+        cursor.check(snapshot)
         let assessment = classify(snapshot.windows, snapshot.complete)
         guard let selected = select(assessment),
               let handles = snapshot.handles[selected.window],
@@ -111,6 +116,7 @@ final class NativeMediaBackend<Assessment, State: Equatable> {
                                        launched: generation.launched, window: handles.window,
                                        button: button, hangup: handles.hangups[0])
         }
+        target?.textBoxes = handles.textBoxes
         target?.isInMenu = control == .hand && handles.hands.isEmpty
         // Self-video tiles can rerender independently of the call/control identity.
         // Retain the current scan's handle for a fresh state read immediately before pressing.
@@ -169,11 +175,25 @@ final class NativeMediaBackend<Assessment, State: Equatable> {
             // Pressing the React button only opens the menu, so it never stands in for the hand.
             guard let pressThroughMenu else { throw MediaPressRejected(reason: "control_unavailable") }
             self.target?.menuWasOpened = true
-            try pressThroughMenu(ReactionMenuTarget(pid: target.pid, launched: target.launched, window: target.window,
-                                                    opener: target.button), expectedState)
+            cursor.remember(target.textBoxes, in: target.window)
+            do {
+                try pressThroughMenu(ReactionMenuTarget(pid: target.pid, launched: target.launched, window: target.window,
+                                                        opener: target.button,
+                                                        textBoxFocused: target.textBoxes.contains(where: \.isFocused)),
+                                     expectedState)
+            } catch let failure as MenuCleanupFailed {
+                // The menu may still be open and needs the focus to be closed.
+                throw failure
+            } catch {
+                cursor.restore(control: control)
+                throw error
+            }
+            cursor.restore(control: control)
             return
         }
+        cursor.remember(target.textBoxes, in: target.window)
         let error = timings.measure("ax_press") { accessibility.press(target.button) }
+        cursor.refocus()
         guard error == .success else { throw AccessibilityActionError.pressFailed(error.rawValue) }
     }
 

@@ -28,6 +28,7 @@ private struct ReactionSender {
     private let checkFocus: () -> Bool?
     private let deadline: TimeInterval
     private let menu: ReactionMenu
+    private let cursor: TextCursor
 
     init(accessibility: any MediaAccessibilityClient, checkFocus: @escaping () -> Bool?,
          wait: @escaping (TimeInterval) -> Void) {
@@ -35,6 +36,7 @@ private struct ReactionSender {
         self.checkFocus = checkFocus
         deadline = accessibility.uptime + 8
         menu = ReactionMenu(accessibility: accessibility, checkFocus: checkFocus, wait: wait, deadline: deadline)
+        cursor = TextCursor(accessibility: accessibility, wait: wait)
     }
 
     func send(_ kind: ReactionKind) throws -> ReactionResult {
@@ -57,25 +59,30 @@ private struct ReactionSender {
         do {
             let bar = handles.reactions[kind.identifier] ?? []
             if bar.count == 1 {
-                try pressInBar(bar[0], process: process)
+                try pressInBar(bar[0], handles: handles, process: process)
             } else {
                 try pressInMenu(kind, handles: handles, process: process)
             }
         } catch let rejection as MediaPressRejected {
+            cursor.restore(control: .reaction)
             return result(.unknown, rejection.reason)
         } catch let failure as MenuCleanupFailed {
             return result(.unknown, MenuCleanupFailed.reason, attempted: failure.attempted)
         } catch {
+            cursor.restore(control: .reaction)
             return result(.unknown, "action_outcome_unknown", attempted: true)
         }
+        cursor.restore(control: .reaction)
         // The final focus check of the shared lifecycle rejects a change during or after the press.
         return result(.pressed, nil, attempted: true)
     }
 
-    private func pressInBar(_ button: AXUIElement, process: MediaProcessGeneration) throws {
+    private func pressInBar(_ button: AXUIElement, handles: CallWindowHandles, process: MediaProcessGeneration) throws {
         guard accessibility.canPress(button) else { throw MediaPressRejected(reason: "control_unavailable") }
         try authorize(process)
+        cursor.remember(handles.textBoxes, in: handles.window)
         let error = accessibility.press(button)
+        cursor.refocus()
         guard error == .success else { throw MenuPressFailed(code: error.rawValue) }
     }
 
@@ -84,9 +91,11 @@ private struct ReactionSender {
         let opener = handles.reactionMenus[0]
         guard accessibility.canPress(opener) else { throw MediaPressRejected(reason: "control_unavailable") }
         try authorize(process)
+        cursor.remember(handles.textBoxes, in: handles.window)
         try menu.press(kind.identifier, missingReason: "reaction_unavailable",
                        in: ReactionMenuTarget(pid: process.pid, launched: process.launched, window: handles.window,
-                                              opener: opener)) { _ in nil }
+                                              opener: opener,
+                                              textBoxFocused: handles.textBoxes.contains(where: \.isFocused))) { _ in nil }
     }
 
     private func authorize(_ process: MediaProcessGeneration) throws {

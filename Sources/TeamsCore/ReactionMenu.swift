@@ -8,6 +8,8 @@ struct ReactionMenuTarget {
     let window: AXUIElement
     /// The React button in the bar.
     let opener: AXUIElement
+    /// A text box in that window had the focus when it was last read.
+    var textBoxFocused = false
 }
 
 /// The menu could not be confirmed closed. `attempted` tells whether the button inside it was pressed.
@@ -89,6 +91,10 @@ final class ReactionMenu {
         for attempt in 1...Timing.attempts {
             guard processMatches(target) else { throw MediaPressRejected(reason: "target_changed") }
             guard accessibility.uptime < deadline else { throw MediaPressRejected(reason: "preflight_failed") }
+            // Keys typed while the menu is open would press its buttons.
+            guard !accessibility.isTyping(in: target.pid, textBoxFocused: target.textBoxFocused) else {
+                throw MediaPressRejected(reason: "typing_in_teams")
+            }
             // Teams sometimes ignores this press. Repeating it is safe because an open menu is
             // observable; the result code is not evidence either way.
             openerPresses += 1

@@ -39,6 +39,7 @@ struct CallWindowHandles {
     /// Reactions the user dragged into the bar, by identifier.
     var reactions: [String: [AXUIElement]] = [:]
     var ownVideos: [AXUIElement] = []
+    var textBoxes: [TextBoxHandle] = []
 
     func buttons(for control: MediaControl) -> [AXUIElement] {
         switch control {
@@ -236,6 +237,15 @@ public final class TeamsAccessibilityReader {
                             controls.append(indicator)
                             windowHandles.ownVideos.append(node)
                         }
+                    }
+                    if control != .call && TextBoxHandle.roles.contains(role) {
+                        // Says nothing about the call, so a failure here leaves the inspection complete.
+                        let box = attributes(node, [kAXFocusedAttribute, "AXDOMIdentifier", kAXIdentifierAttribute],
+                                             group: "text_boxes", scanTimings: scanTimings, branch: branch)
+                        let identifiers = box.values.dropFirst().compactMap { $0 as? String }
+                        windowHandles.textBoxes.append(TextBoxHandle(
+                            element: node, identifier: identifiers.first(where: { !$0.isEmpty }) ?? "",
+                            isFocused: box.values[0] as? Bool == true))
                     }
                     if role == "AXButton" || role == "AXPopUpButton" {
                         let identity = attributes(node, ["AXDOMIdentifier", kAXIdentifierAttribute],

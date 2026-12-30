@@ -140,7 +140,21 @@ struct CommandFrame {
     }
 }
 
+/// The text box of the meeting chat. Like in Teams, every press takes the focus away from it, and
+/// opening the React menu replaces its element.
+struct ChatBoxSimulation {
+    var element = AXUIElementCreateApplication(80)
+    var identifier = "new-message-1"
+    var isFocused = true
+    /// How many times Teams takes the focus away again after it was given back.
+    var losesFocusAgain = 0
+}
+
 final class CommandAccessibilityStub: MediaAccessibilityClient {
+    var chat: ChatBoxSimulation?
+    /// Another text box in the same window.
+    var searchBoxFocused: Bool?
+    var typing = false
     var frames: [CommandFrame]
     var uptime: TimeInterval = 100
     var readErrors: [Int: TeamsReadError] = [:]
@@ -172,7 +186,20 @@ final class CommandAccessibilityStub: MediaAccessibilityClient {
         onRead?()
         if let error = readErrors[reads.count] { throw error }
         current = frames[min(reads.count - 1, frames.count - 1)]
-        return current.snapshot
+        var snapshot = current.snapshot
+        for index in snapshot.handles.keys {
+            snapshot.handles[index]?.textBoxes = textBoxes
+        }
+        return snapshot
+    }
+
+    private var textBoxes: [TextBoxHandle] {
+        var boxes: [TextBoxHandle] = []
+        if let chat { boxes.append(TextBoxHandle(element: chat.element, identifier: chat.identifier, isFocused: chat.isFocused)) }
+        if let searchBoxFocused {
+            boxes.append(TextBoxHandle(element: AXUIElementCreateApplication(90), identifier: "search", isFocused: searchBoxFocused))
+        }
+        return boxes
     }
 
     func generation(of application: NSRunningApplication) -> MediaProcessGeneration? {
@@ -195,7 +222,26 @@ final class CommandAccessibilityStub: MediaAccessibilityClient {
     }
 
     func reactionMenu(in window: AXUIElement, timeout: TimeInterval) -> ReactionMenuRead { menu.read() }
-    func focus(_ element: AXUIElement) -> AXError { menu.focus(element) }
+    func focus(_ element: AXUIElement) -> AXError {
+        guard pid(of: element) >= 80 else { return menu.focus(element) }
+        record("chat focus")
+        guard let chat, CFEqual(element, chat.element) else { return .invalidUIElement }
+        if chat.losesFocusAgain > 0 {
+            self.chat?.losesFocusAgain -= 1
+        } else {
+            self.chat?.isFocused = true
+        }
+        return .success
+    }
+
+    private func pid(of element: AXUIElement) -> pid_t {
+        var pid: pid_t = 0
+        AXUIElementGetPid(element, &pid)
+        return pid
+    }
+
+    func isTyping(in pid: pid_t, textBoxFocused: Bool) -> Bool { typing && textBoxFocused }
+
     func postEscape(to pid: pid_t) -> Bool {
         record("escape")
         return menu.postEscape(to: pid)
@@ -203,7 +249,11 @@ final class CommandAccessibilityStub: MediaAccessibilityClient {
 
     func press(_ element: AXUIElement) -> AXError {
         record("press")
-        if menu.press(element) { return pressError }
+        chat?.isFocused = false
+        if menu.press(element) {
+            if CFEqual(element, menu.opener) { chat?.element = AXUIElementCreateApplication(81) }
+            return pressError
+        }
         pressed.append(element)
         readsAtPress = reads.count
         onPress?()

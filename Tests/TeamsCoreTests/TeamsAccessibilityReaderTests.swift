@@ -285,6 +285,40 @@ final class TeamsAccessibilityReaderTests: XCTestCase {
         }
     }
 
+    func testTextBoxesAreRecordedWithTheirFocus() throws {
+        for control in [MediaControl.microphone, .camera, .hand, .reaction] {
+            let stub = AccessibilityReaderStub()
+            let chat = stub.node("AXTextArea", attributes: ["AXDOMIdentifier": "new-message-1", kAXFocusedAttribute: true])
+            let search = stub.node("AXTextField", attributes: [kAXIdentifierAttribute: "search", kAXFocusedAttribute: false])
+            let unknown = stub.node("AXTextField")
+            let button = stub.node("AXGroup", attributes: [kAXFocusedAttribute: true])
+            stub.window([stub.button("hangup-button", label: "Leave"), chat, search, unknown, button])
+            let result = try stub.read(control: control)
+            let boxes = try XCTUnwrap(result.handles[1]?.textBoxes)
+            XCTAssertTrue(result.complete)
+            XCTAssertEqual(boxes.map(\.element), [chat, search, unknown])
+            XCTAssertEqual(boxes.map(\.identifier), ["new-message-1", "search", ""])
+            XCTAssertEqual(boxes.map(\.isFocused), [true, false, false])
+            XCTAssertFalse(stub.batchReads.contains { $0.names.contains(kAXValueAttribute) })
+        }
+    }
+
+    func testUnreadableTextBoxDoesNotMakeInspectionIncomplete() throws {
+        let stub = AccessibilityReaderStub()
+        let chat = stub.node("AXTextArea", attributes: [kAXFocusedAttribute: readerAXError(.cannotComplete)])
+        stub.window([stub.button(), chat])
+        let result = try stub.read()
+        XCTAssertTrue(result.complete)
+        XCTAssertEqual(result.handles[1]?.textBoxes.map(\.isFocused), [false])
+    }
+
+    func testCallEndReadsSkipTextBoxes() throws {
+        let stub = AccessibilityReaderStub()
+        stub.window([stub.button("hangup-button", label: "Leave"), stub.node("AXTextArea")])
+        XCTAssertEqual(try stub.read(control: .call).handles[1]?.textBoxes.count, 0)
+        XCTAssertFalse(stub.batchReads.contains { $0.names.contains(kAXFocusedAttribute) })
+    }
+
     func testMultipleWindowsKeepControlsAndHandlesSeparate() throws {
         let stub = AccessibilityReaderStub()
         let microphone = stub.button()

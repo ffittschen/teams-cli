@@ -4,6 +4,7 @@ import ApplicationServices
 /// Native calls used by press eligibility, process identity checks and closing the React menu.
 struct MediaAccessibilityEnvironment {
     let runningApplication: (pid_t) -> NSRunningApplication?
+    let frontmostPID: () -> pid_t?
     let isTerminated: (NSRunningApplication) -> Bool
     let launchDate: (NSRunningApplication) -> Date?
     let setMessagingTimeout: (AXUIElement, Float) -> Void
@@ -15,6 +16,7 @@ struct MediaAccessibilityEnvironment {
 
     static var live: Self {
         Self(runningApplication: { NSRunningApplication(processIdentifier: $0) },
+             frontmostPID: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
              isTerminated: { $0.isTerminated }, launchDate: { $0.launchDate },
              setMessagingTimeout: { element, timeout in
             AXUIElementSetMessagingTimeout(element, timeout)

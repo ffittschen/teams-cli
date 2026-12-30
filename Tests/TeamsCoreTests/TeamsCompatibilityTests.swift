@@ -193,7 +193,7 @@ final class TeamsCompatibilityTests: XCTestCase {
         let element = AXUIElementCreateApplication(42)
         for scenario in ["ready", "disabled", "empty_actions", "other_actions", "enabled_error", "actions_error", "malformed"] {
             let environment = MediaAccessibilityEnvironment(
-                runningApplication: { _ in nil }, isTerminated: { _ in false }, launchDate: { _ in nil },
+                runningApplication: { _ in nil }, frontmostPID: { nil }, isTerminated: { _ in false }, launchDate: { _ in nil },
                 setMessagingTimeout: { _, timeout in XCTAssertEqual(timeout, 0.25) },
                 copyAttribute: { _, name in
                     XCTAssertEqual(name, kAXEnabledAttribute)
@@ -227,7 +227,7 @@ final class TeamsCompatibilityTests: XCTestCase {
             let stub = healthyTree()
             stub.values[stub.root]?["AXEnhancedUserInterface"] = enhanced
             let native = MediaAccessibilityEnvironment(
-                runningApplication: { _ in nil }, isTerminated: { _ in false }, launchDate: { _ in nil },
+                runningApplication: { _ in nil }, frontmostPID: { nil }, isTerminated: { _ in false }, launchDate: { _ in nil },
                 setMessagingTimeout: { _, _ in }, copyAttribute: { _, _ in (kCFBooleanTrue, .success) },
                 copyActionNames: { _ in ([] as CFArray, .success) }, setFocused: { _ in
                     XCTFail("The probe is read-only")
