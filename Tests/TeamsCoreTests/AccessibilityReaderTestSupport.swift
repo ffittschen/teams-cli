@@ -1,3 +1,4 @@
+import Accessibility
 import AppKit
 import ApplicationServices
 @testable import TeamsCore
@@ -106,4 +107,21 @@ final class AccessibilityReaderStub {
 func readerAXError(_ error: AXError) -> AXValue {
     var error = error
     return AXValueCreate(.axError, &error)!
+}
+
+/// Descriptions Teams attaches to the hand and React buttons.
+enum HandDescriptionText {
+    static func bar(raised: Bool) -> String { "\(raised ? "Lower" : "Raise") your hand. Has context menu" }
+
+    static func menu(raised: Bool) -> String {
+        "React or \(raised ? "lower" : "raise") your hand. Your hand is \(raised ? "" : "not ")raised. Has context menu"
+    }
+
+    static let reactionsOnly = "Send a reaction. Has context menu"
+
+    /// The archived form returned for `AXCustomContent`.
+    static func archived(_ text: String) -> Data {
+        try! NSKeyedArchiver.archivedData(withRootObject: [AXCustomContent(label: "description", value: text)],
+                                          requiringSecureCoding: true)
+    }
 }

@@ -95,7 +95,25 @@ struct CommandTestResult {
 struct CommandFrame {
     var snapshot: TeamsSnapshot
     var values: [AXUIElement: [String: String]]
+    /// Accessibility descriptions, archived like Teams' when read.
+    var descriptions: [AXUIElement: String] = [:]
     var ready: Bool
+
+    /// The hand sits inside the closed React menu: no hand button and no own video.
+    static func handInMenu(active: Bool, window: pid_t = 10, opener: pid_t = 16, hangup: pid_t = 12) -> Self {
+        var frame = CommandFrame(active: active, window: window)
+        let element = AXUIElementCreateApplication(opener), leaveElement = AXUIElementCreateApplication(hangup)
+        let text = HandDescriptionText.menu(raised: active)
+        let react = ControlSnapshot(role: "AXPopUpButton", identifier: "reaction-menu-button", label: "React", customContent: text)
+        let leave = ControlSnapshot(role: "AXButton", identifier: "hangup-button", label: "Leave")
+        frame.snapshot = TeamsSnapshot(windows: [WindowSnapshot(index: 7, controls: [react, leave])], complete: true,
+                                       focusUnchanged: true, handles: [7: CallWindowHandles(
+                                        application: .current, window: AXUIElementCreateApplication(window),
+                                        hangups: [leaveElement], reactionMenus: [element])])
+        frame.values = [element: ["AXRole": react.role, "AXDOMIdentifier": react.identifier, "AXDescription": react.label]]
+        frame.descriptions = [element: text]
+        return frame
+    }
 
     init(active: Bool, index: Int = 7, window: pid_t = 10, complete: Bool = true, ready: Bool = true) {
         let mic = ControlSnapshot(role: "AXButton", identifier: "microphone-button", label: active ? "Mute mic" : "Unmute mic")
@@ -122,17 +140,34 @@ struct CommandFrame {
     }
 }
 
+/// The text box of the meeting chat. Like in Teams, every press takes the focus away from it, and
+/// opening the React menu replaces its element.
+struct ChatBoxSimulation {
+    var element = AXUIElementCreateApplication(80)
+    var identifier = "new-message-1"
+    var isFocused = true
+    /// How many times Teams takes the focus away again after it was given back.
+    var losesFocusAgain = 0
+}
+
 final class CommandAccessibilityStub: MediaAccessibilityClient {
+    var chat: ChatBoxSimulation?
+    /// Another text box in the same window.
+    var searchBoxFocused: Bool?
+    var keyboardFocus = TeamsKeyboardFocus.otherApp
+    var usesAnotherWindow = false
     var frames: [CommandFrame]
     var uptime: TimeInterval = 100
     var readErrors: [Int: TeamsReadError] = [:]
     var directValues: [AXUIElement: [String: String]] = [:]
+    var directDescriptions: [AXUIElement: String] = [:]
     var pressError = AXError.success
     var sameProcess = true
     var record: (String) -> Void = { _ in }
     var onRead: (() -> Void)?
     var onValueRead: (() -> Void)?
     var onPress: (() -> Void)?
+    let menu = ReactionMenuSimulation()
     private var current: CommandFrame
     private(set) var reads: [(control: MediaControl, timeout: TimeInterval)] = []
     private(set) var pressed: [AXUIElement] = []
@@ -143,6 +178,7 @@ final class CommandAccessibilityStub: MediaAccessibilityClient {
         precondition(!frames.isEmpty)
         self.frames = frames
         current = frames[0]
+        menu.now = { [unowned self] in uptime }
     }
 
     func read(control: MediaControl, timeout: TimeInterval) throws -> TeamsSnapshot {
@@ -151,7 +187,20 @@ final class CommandAccessibilityStub: MediaAccessibilityClient {
         onRead?()
         if let error = readErrors[reads.count] { throw error }
         current = frames[min(reads.count - 1, frames.count - 1)]
-        return current.snapshot
+        var snapshot = current.snapshot
+        for index in snapshot.handles.keys {
+            snapshot.handles[index]?.textBoxes = textBoxes
+        }
+        return snapshot
+    }
+
+    private var textBoxes: [TextBoxHandle] {
+        var boxes: [TextBoxHandle] = []
+        if let chat { boxes.append(TextBoxHandle(element: chat.element, identifier: chat.identifier, isFocused: chat.isFocused)) }
+        if let searchBoxFocused {
+            boxes.append(TextBoxHandle(element: AXUIElementCreateApplication(90), identifier: "search", isFocused: searchBoxFocused))
+        }
+        return boxes
     }
 
     func generation(of application: NSRunningApplication) -> MediaProcessGeneration? {
@@ -167,11 +216,58 @@ final class CommandAccessibilityStub: MediaAccessibilityClient {
     func value(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
         directReads.append(element)
         onValueRead?()
+        if name == HandDescription.attribute {
+            return (directDescriptions[element] ?? current.descriptions[element]).map { HandDescriptionText.archived($0) as CFData }
+        }
         return (directValues[element]?[name] ?? current.values[element]?[name]).map { $0 as CFString }
+    }
+
+    func reactionMenu(in window: AXUIElement, timeout: TimeInterval) -> ReactionMenuRead { menu.read() }
+    func focus(_ element: AXUIElement) -> AXError {
+        guard pid(of: element) >= 80 else { return menu.focus(element) }
+        record("chat focus")
+        guard let chat, CFEqual(element, chat.element) else { return .invalidUIElement }
+        if chat.losesFocusAgain > 0 {
+            self.chat?.losesFocusAgain -= 1
+        } else {
+            self.chat?.isFocused = true
+        }
+        return .success
+    }
+
+    private func pid(of element: AXUIElement) -> pid_t {
+        var pid: pid_t = 0
+        AXUIElementGetPid(element, &pid)
+        return pid
+    }
+
+    func keyboardFocus(in pid: pid_t) -> TeamsKeyboardFocus { keyboardFocus }
+
+    func activeWindow(in pid: pid_t) -> AXUIElement? { AXUIElementCreateApplication(usesAnotherWindow ? 20 : 10) }
+
+    func makeMain(_ window: AXUIElement) -> AXError {
+        usesAnotherWindow = !CFEqual(window, AXUIElementCreateApplication(10))
+        return .success
+    }
+
+    func usesAnotherWindow(than window: AXUIElement, in pid: pid_t) -> Bool {
+        XCTAssertEqual(pid, 123)
+        XCTAssertEqual(window, AXUIElementCreateApplication(10))
+        return usesAnotherWindow
+    }
+
+    func postEscape(to pid: pid_t) -> Bool {
+        record("escape")
+        return menu.postEscape(to: pid)
     }
 
     func press(_ element: AXUIElement) -> AXError {
         record("press")
+        chat?.isFocused = false
+        if menu.press(element) {
+            if CFEqual(element, menu.opener) { chat?.element = AXUIElementCreateApplication(81) }
+            return pressError
+        }
         pressed.append(element)
         readsAtPress = reads.count
         onPress?()
@@ -180,6 +276,15 @@ final class CommandAccessibilityStub: MediaAccessibilityClient {
 }
 
 final class MediaCommandHarness {
+    var menu: ReactionMenuSimulation { accessibility.menu }
+
+    /// Describes the hand button that becomes readable once the menu is open.
+    func setHandInOpenMenu(raised: Bool) {
+        let hand = menu.button("raisehands-button")
+        accessibility.directValues[hand] = ["AXRole": "AXButton", "AXDOMIdentifier": "raisehands-button", "AXDescription": "Raise"]
+        accessibility.directDescriptions[hand] = HandDescriptionText.bar(raised: raised)
+    }
+
     let lifecycle: CommandLifecycleHarness
     let accessibility: CommandAccessibilityStub
     private(set) var waits = 0

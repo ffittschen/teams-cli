@@ -285,6 +285,62 @@ final class NativeMediaBackendTests: XCTestCase {
         XCTAssertTrue(client.readOwnVideo)
     }
 
+    func testHandInBarIsPressedWithoutOwnVideoUnlessItsDescriptionChanged() throws {
+        for changed in [false, true] {
+            let hand = AXUIElementCreateApplication(14)
+            var snapshot = mic(.unmuted)
+            snapshot.handles[1]!.hands = [hand]
+            snapshot = TeamsSnapshot(windows: [WindowSnapshot(index: 1, controls: [
+                ControlSnapshot(role: "AXButton", identifier: "raisehands-button", label: "Raise",
+                                customContent: HandDescriptionText.bar(raised: false)),
+                ControlSnapshot(role: "AXButton", identifier: "hangup-button", label: "Leave")
+            ])], complete: true, focusUnchanged: true, handles: snapshot.handles)
+            let client = FakeMediaAccessibility([snapshot])
+            client.identifier = "raisehands-button"
+            client.customContent = HandDescriptionText.archived(HandDescriptionText.bar(raised: changed))
+            let backend = handBackend(client)
+            let sample = try backend.sample()
+            let targetID = try XCTUnwrap(sample.targetID)
+            if changed {
+                assertRejected("hand_state_changed") { try backend.press(targetID: targetID, expectedState: .lowered) }
+            } else {
+                try backend.press(targetID: targetID, expectedState: .lowered)
+            }
+            XCTAssertEqual(client.pressed, changed ? [] : [hand])
+        }
+    }
+
+    func testReactButtonIsNeverPressedWithoutAMenuSession() throws {
+        let react = AXUIElementCreateApplication(16)
+        var snapshot = mic(.unmuted)
+        snapshot.handles[1]!.reactionMenus = [react]
+        snapshot = TeamsSnapshot(windows: [WindowSnapshot(index: 1, controls: [
+            ControlSnapshot(role: "AXPopUpButton", identifier: "reaction-menu-button", label: "React",
+                            customContent: HandDescriptionText.menu(raised: false)),
+            ControlSnapshot(role: "AXButton", identifier: "hangup-button", label: "Leave")
+        ])], complete: true, focusUnchanged: true, handles: snapshot.handles)
+        for withSession in [false, true] {
+            let client = FakeMediaAccessibility([snapshot])
+            client.role = "AXPopUpButton"
+            client.identifier = "reaction-menu-button"
+            client.customContent = HandDescriptionText.archived(HandDescriptionText.menu(raised: false))
+            var sessions: [(ReactionMenuTarget, HandState)] = []
+            let backend = handBackend(client, pressThroughMenu: withSession ? { sessions.append(($0, $1)) } : nil)
+            let targetID = try XCTUnwrap(backend.sample().targetID)
+            if withSession {
+                try backend.press(targetID: targetID, expectedState: .lowered)
+                XCTAssertEqual(sessions.count, 1)
+                XCTAssertEqual(sessions[0].0.pid, 123)
+                XCTAssertEqual(sessions[0].0.window, AXUIElementCreateApplication(10))
+                XCTAssertEqual(sessions[0].0.opener, react)
+                XCTAssertEqual(sessions[0].1, .lowered)
+            } else {
+                assertRejected("control_unavailable") { try backend.press(targetID: targetID, expectedState: .lowered) }
+            }
+            XCTAssertTrue(client.pressed.isEmpty)
+        }
+    }
+
     func testCameraDispatchUsesPreparedDiscoveryAndFreshCameraState() throws {
         for changed in [false, true] {
             var snapshot = mic(.unmuted)
@@ -320,6 +376,18 @@ final class NativeMediaBackendTests: XCTestCase {
         NativeMediaBackend(control: .microphone, accessibility: client, checkFocus: focus,
                            stateChangedReason: "microphone_state_changed", classify: MicrophoneClassifier.assess) { assessment in
             guard assessment.state == .muted || assessment.state == .unmuted,
+                  assessment.windows.count == 1 else { return nil }
+            return MediaSelection(state: assessment.state, window: assessment.windows[0].window)
+        }
+    }
+
+    private func handBackend(_ client: FakeMediaAccessibility,
+                             pressThroughMenu: ((ReactionMenuTarget, HandState) throws -> Void)? = nil)
+        -> NativeMediaBackend<HandAssessment, HandState> {
+        NativeMediaBackend(control: .hand, accessibility: client, checkFocus: { true },
+                           stateChangedReason: "hand_state_changed", classify: HandClassifier.assess,
+                           pressThroughMenu: pressThroughMenu) { assessment in
+            guard assessment.state == .raised || assessment.state == .lowered,
                   assessment.windows.count == 1 else { return nil }
             return MediaSelection(state: assessment.state, window: assessment.windows[0].window)
         }
@@ -366,12 +434,23 @@ private final class FakeMediaAccessibility: MediaAccessibilityClient {
     var ownVideo: AXUIElement?
     var ownVideoLabel: String?
     var readOwnVideo = false
+    var customContent: Data?
     var pressError = AXError.success
-    var presses = 0
+    var pressed: [AXUIElement] = []
+    var presses: Int { pressed.count }
     var readCountAtPress = 0
     var waits = 0
 
     init(_ snapshots: [TeamsSnapshot]) { self.snapshots = snapshots }
+
+    var menu = ReactionMenuSimulation()
+    func reactionMenu(in window: AXUIElement, timeout: TimeInterval) -> ReactionMenuRead { menu.read() }
+    func focus(_ element: AXUIElement) -> AXError { menu.focus(element) }
+    func postEscape(to pid: pid_t) -> Bool { menu.postEscape(to: pid) }
+    func keyboardFocus(in pid: pid_t) -> TeamsKeyboardFocus { .otherApp }
+    func usesAnotherWindow(than window: AXUIElement, in pid: pid_t) -> Bool { false }
+    func activeWindow(in pid: pid_t) -> AXUIElement? { nil }
+    func makeMain(_ window: AXUIElement) -> AXError { .cannotComplete }
 
     func read(control: MediaControl, timeout: TimeInterval) throws -> TeamsSnapshot {
         let index = readCount
@@ -392,11 +471,12 @@ private final class FakeMediaAccessibility: MediaAccessibilityClient {
             readOwnVideo = true
             return ["AXRole": "AXImage", "AXDescription": ownVideoLabel][name].flatMap { $0 as CFString? }
         }
+        if name == HandDescription.attribute { return customContent.map { $0 as CFData } }
         return ["AXRole": role, "AXDOMIdentifier": identifier, "AXDescription": label][name].map { $0 as CFString }
     }
 
     func press(_ element: AXUIElement) -> AXError {
-        presses += 1
+        pressed.append(element)
         readCountAtPress = readCount
         return pressError
     }

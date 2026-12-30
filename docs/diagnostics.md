@@ -48,14 +48,15 @@ retain partial counters. Setup failure recovery is included in the setup span.
 No labels, titles, or participant data are recorded.
 
 Discovery `aggregates` group native batch requests into `node_attributes`,
-`button_identifiers`, `main_window_identifiers`, `preview_identifiers`, `control_labels`, and (for hand
-discovery) `image_labels`.
+`button_identifiers`, `main_window_identifiers`, `preview_identifiers`, `control_labels`, `text_boxes`, and (for
+hand discovery) `image_labels` and `custom_content`.
 Each present group has `count` and summed `duration_ms`, including failed requests.
 These durations are already included in discovery and exclude attribute decoding,
 traversal, focus checks, and single-attribute requests. Aggregation avoids a span
 per visited node. Discovery reads role and children per visited node and subrole
 at window roots. It reads identifiers for buttons, candidate search combo boxes,
 and groups in candidate preview dialogs. It reads labels only for relevant controls.
+For text boxes it reads identifiers and whether they have the keyboard focus, never their text.
 
 Each discovery span also records one `discovery_scans` entry per scan attempt,
 including retries and partial failures. Entries contain `complete` and `windows`.

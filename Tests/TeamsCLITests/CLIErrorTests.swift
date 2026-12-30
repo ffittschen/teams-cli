@@ -47,6 +47,18 @@ final class CLIErrorTests: XCTestCase {
         }
     }
 
+    func testReactionErrorsMapToFailureMetadata() throws {
+        for (error, state, reason, code) in readFailures + commandFailures {
+            let stub = CLIStub()
+            stub.error = error
+            let result = stub.run(["reaction", "send", "like", "--json"])
+            XCTAssertEqual(result.code, code)
+            try assertCLIJSON(result, equals: ["reaction": state, "reason": reason, "windows": [], "excluded_windows": [],
+                                              "action": "send", "changed": false, "action_attempted": false,
+                                              "success": false])
+        }
+    }
+
     func testPermissionDeniedTextAddsSetupGuidanceOnlyOnStderr() {
         for arguments in [["mic", "status"], ["camera", "on"], ["hand", "toggle"], ["call", "end"]] {
             let stub = CLIStub()

@@ -7,7 +7,7 @@
 > Teams integration.
 
 Read and control your microphone, camera, and raised hand in the Microsoft Teams
-desktop app, or leave your active call. The CLI uses macOS Accessibility and
+desktop app, send reactions, or leave your active call. The CLI uses macOS Accessibility and
 reports Teams' UI state; it does not measure audio/video capture or delivery to
 other participants.
 
@@ -101,6 +101,7 @@ Microphone and camera toggles also support [`--timings`](#timing-diagnostics).
 | `teams-cli hand lower` | Lower your own hand, or succeed without pressing if already lowered |
 | `teams-cli hand toggle` | Request the opposite state for your own hand |
 | `teams-cli call end` | Leave your active call; report `ended` after verification |
+| `teams-cli reaction send <kind>` | Send `like`, `love`, `applause`, `laugh`, or `surprised`; report `pressed` |
 
 `--help` and `-h` work on their own, after a command group, or after a complete
 command, for example `teams-cli hand --help` or `teams-cli hand status --help`.
@@ -115,6 +116,7 @@ and work without Teams running or Accessibility permission.
 teams-cli mic status --json
 teams-cli camera off
 teams-cli hand toggle --json
+teams-cli reaction send applause
 ```
 
 ## Selecting a call window
@@ -158,9 +160,9 @@ refusal. Each invocation reads the current state again, so toggle is not idempot
 All actions share these rules:
 
 - Recheck the Teams process, target window, control identity, and press capability
-  before acting. Dispatch at most one `AXPress` and require two consecutive
-  verification observations before reporting a change. Camera verification also
-  waits for its control to become ready after startup.
+  before acting. Dispatch at most one `AXPress` to the control and, except for
+  reactions, require two consecutive verification observations before reporting a
+  change. Camera verification also waits for its control to become ready after startup.
 - Serialize actions with a per-user process lock. A concurrent action returns
   `command_in_progress` without waiting or pressing.
 - Temporarily enable `AXEnhancedUserInterface` when its known original value is
@@ -172,7 +174,19 @@ All actions share these rules:
   Inspect status and the situation before issuing another command.
 
 The CLI does not activate Teams, raise windows, inject keyboard/mouse input, or
-restore focus. Microphone, camera, and hand actions require preserved focus:
+restore focus, with three exceptions:
+
+- It closes a [React menu](#hand-and-reactions) it opened with Escape, sent to the
+  Teams process only.
+- If you used another Teams window last, that window would receive the Escape. The
+  call window is then made active inside Teams for a moment, and the other window
+  again afterwards. This only happens while another app is in front, and Teams stays
+  behind it.
+- A press moves the keyboard focus inside the meeting window. If a text box there had
+  it, such as the meeting chat, microphone, camera, hand, and reaction actions give it
+  back. This never brings Teams to the front, and a failure does not change the result.
+
+Microphone, camera, hand, and reaction actions require preserved focus:
 missing focus evidence or an observed change causes refusal before dispatch or
 an unverified result afterward. Monitoring is best effort and cannot guarantee
 that a Teams version will never shift focus during a press.
@@ -194,6 +208,46 @@ Fresh checks and locking reduce races, but another user or controller can still
 change Teams between a check and a press. Reused Accessibility objects also cannot
 prove a meeting's identity.
 
+### Hand and reactions
+
+Teams keeps Raise hand and the reactions in its React menu. You can drag them into
+the meeting bar. A button in the bar is pressed directly. Otherwise the command:
+
+1. Opens the React menu in the call window. Teams sometimes ignores this press, so
+   it is repeated up to three times while the menu stays closed.
+2. Presses the hand or reaction button once. This press is never repeated.
+3. Closes the menu with Escape, sent to the Teams process and never to the app in
+   front. It is sent at most three times, and only while the menu is confirmed open
+   in that window.
+
+If the menu cannot be confirmed closed, the command reports `menu_cleanup_failed`.
+Close it in Teams: an open menu hides the call controls from every command. A menu
+that you opened yourself is left alone, and commands report `no_call_controls`.
+
+Teams gives no sign that a reaction was sent. `pressed` means that the button was
+pressed, the menu is closed, and focus did not change.
+
+| Reason | Meaning |
+| --- | --- |
+| `reaction_menu_unavailable` | The React menu did not open; nothing was pressed in it |
+| `reaction_unavailable` | The reaction is in neither the bar nor the menu |
+| `hand_control_missing` | Raise hand is in neither the bar nor the menu |
+| `unrecognized_hand_description` | The hand state is described in unknown words, such as another language |
+| `menu_cleanup_failed` | The React menu may still be open |
+| `typing_in_teams` | Teams is in front and a text box has the keyboard focus, so the React menu was not opened |
+| `another_teams_window_active` | Teams is in front with another window than the call, so the React menu was not opened |
+
+While the menu is used:
+
+- It flashes open for about half a second if the meeting window is visible.
+- Status reads find no call controls and can briefly report `unknown`.
+- Other actions, including mute, are refused with `command_in_progress` until the
+  command finishes. That takes longer when Teams ignores the first press on React.
+- Keys typed in Teams would press buttons in the menu. The command is therefore refused
+  with `typing_in_teams` while you type in Teams, and with
+  `another_teams_window_active` while you work in another Teams window. A button in
+  the bar still works.
+
 ### Leaving a call
 
 `teams-cli call end` leaves your participation using the Leave button. It does not
@@ -214,7 +268,7 @@ stays open after leaving may end in Teams while the CLI returns an unverified re
 
 For Teams commands, text output is one status word on stdout, with diagnostics on
 stderr. With `--json`, stdout is one JSON object. The state key is `microphone`, `camera`,
-`hand`, or `call`; results also contain `windows`, `excluded_windows`, and a
+`hand`, `call`, or `reaction`; results also contain `windows`, `excluded_windows`, and a
 `reason` for inconclusive or failed outcomes.
 
 Example for multiple call windows (indices and states are illustrative):
@@ -241,10 +295,10 @@ Action results add:
 
 | Field | Meaning |
 | --- | --- |
-| `action` | `mute`, `unmute`, `toggle`, `on`, `off`, `raise`, `lower`, or `end` |
-| `success` | Requested outcome and cleanup verified, with focus preserved for microphone, camera, and hand actions |
+| `action` | `mute`, `unmute`, `toggle`, `on`, `off`, `raise`, `lower`, `end`, or `send` |
+| `success` | Requested outcome and cleanup verified, with focus preserved for microphone, camera, and hand actions. For reactions: button pressed and cleanup verified, with focus preserved |
 | `action_attempted` | An `AXPress` was dispatched or may have been dispatched |
-| `changed` | `false` for a no-op/refusal, `true` after verified change, `null` when an attempted action's outcome is uncertain |
+| `changed` | `false` for a no-op/refusal, `true` after verified change, `null` when an attempted action's outcome is uncertain, and for every reaction that was pressed |
 
 Successful call end reports `call: ended` and `success: true`. An uncertain
 attempt reports `call: unknown`, `success: false`, and `changed: null`.
@@ -253,7 +307,7 @@ not a definitive overall status.
 
 | Code | Output | Meaning |
 | --- | --- | --- |
-| 0 | `muted` / `unmuted` / `on` / `off` / `raised` / `lowered` / `ended` | A recognized control state or verified call end |
+| 0 | `muted` / `unmuted` / `on` / `off` / `raised` / `lowered` / `ended` / `pressed` | A recognized control state, verified call end, or pressed reaction |
 | 0 | Help text / `teams-cli <version>` | Help or version requested |
 | 2 | `unknown` / `ambiguous` | Inconclusive read or multiple possible controls |
 | 3 | `permission_denied` | Accessibility permission unavailable |
@@ -291,13 +345,13 @@ boundaries, and discovery audits.
   are unit-tested but have not been verified against an Italian Teams installation.
   Call end recognizes `Leave`, `Hang up`, `Esci`, and `Abbandona`, including supported
   shortcut suffixes. Unrecognized labels produce `unknown` or action refusal.
-- Hand state comes from your own video tile's English Accessibility description,
-  alongside the hand and call controls. The button's action description can remain
-  stale and is not state evidence. Missing, hidden, localized, or unrecognized tiles
-  produce `unknown`; duplicate matching tiles produce `ambiguous`. Camera-off tile
-  descriptions are unit-tested but have not been verified live. Tile descriptions
-  and other participants' names are not included in output.
-- The CLI does not open menus to reveal hidden controls. Missing controls and
+- Hand state comes from the English Accessibility description of the hand button in
+  the bar, or of the React button when the hand is in the menu. Button labels stay the
+  same in both states and are not state evidence. If neither description is recognized,
+  your own video tile's English description is used. Missing, hidden, localized, or
+  unrecognized descriptions produce `unknown`; duplicate matching tiles produce
+  `ambiguous`. Descriptions and other participants' names are not included in output.
+- Status commands never open menus. Actions open only the React menu. Missing controls and
   incomplete scans produce `unknown`, never an assumption that media is off or a
   call has ended. Live checks covered status reads with the compact preview visible.
   Actions on minimized meetings and cold startup after restarting Teams still lack
@@ -324,8 +378,8 @@ After a Teams update, run the read-only compatibility check from this checkout:
 bash scripts/check-teams-compatibility.sh --language en
 ```
 
-Keep the Teams main window open, join one non-held call, and leave your own video
-tile visible. Run from a terminal with Accessibility permission and keep focus
+Keep the Teams main window open, join one non-held call, and keep your own video
+tile visible if you can. Run from a terminal with Accessibility permission and keep focus
 still. The check never presses controls or activates Teams. A pass applies to
 this checkout's discovery behavior; it does not verify live actions or an
 independently installed CLI binary.

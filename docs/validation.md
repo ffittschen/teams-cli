@@ -107,6 +107,44 @@ The originally reported `inspection_incomplete` failure was not reproduced live;
 bounded recovery from incomplete verification scans was tested automatically.
 The earlier diagnostic attempts used the superseded implementation.
 
+## New meeting controls and reactions — 2026-12-30
+
+Scheduled test meeting on macOS 27.3.1 with Teams 26334.2006.5488.1498 (English) and
+a phone as second participant. "Stream Deck" means launched by `teams-streamdeck`,
+which has Accessibility access to the two Teams apps only.
+
+| Check | Result |
+| --- | --- |
+| Hand status: bar and menu, raised and lowered | Correct in all four cases; no menu opened |
+| Hand in the menu, window covered, Stream Deck | First two presses `verification_timeout`; both later presses confirmed in about 1.5 s |
+| Hand in the bar, window covered, Stream Deck | Raised and lowered in 0.6 s and 0.9 s |
+| Reactions, window covered, Stream Deck | All five kinds `pressed`, menu closed |
+| Microphone and camera, window covered, Stream Deck | First camera press `inspection_incomplete` although the camera started within 0.2 s; later presses confirmed in 0.3 to 0.6 s |
+| Hand in the menu and one reaction, window visible or Teams in front | Confirmed or `pressed` |
+| After five minutes covered without any press | Reaction, hand in the bar and camera worked |
+| Typing in the meeting chat, Teams in front | Microphone, camera and hand in the bar kept the text cursor; hand in the menu was refused with `typing_in_teams` |
+| Main window used last, another app in front, terminal | Hand twice, three reactions, microphone twice: all succeeded; the call window was active for about 0.2 s |
+| Main window used last, another app in front, Stream Deck | Hand in the menu lowered and raised in 1.6 s and 1.7 s |
+| Main window in front, no text box focused, Stream Deck | Hand in the menu refused with `another_teams_window_active`; no menu opened |
+
+The application in front stayed the same in every run in which its name was logged.
+
+Two behaviors were found and fixed during these checks:
+
+- A press moves the keyboard focus inside the meeting window. Typing on in the chat
+  reopened the React menu and sent reactions.
+- Escape posted to the process reaches the Teams window that was used last. With the
+  main window used last, the React menu stayed open (two of two). An event carrying
+  the call window's number did not help.
+
+Limits:
+
+- The two failed hand presses and the failed camera press happened within 45 seconds,
+  before Teams was brought to the front once. They did not occur again and their cause
+  is unknown. During that time Teams updated the camera button's label about 18 seconds
+  late, so status reads reported `off` while the camera was on.
+- Whether each reaction arrived on the second device was not recorded.
+
 ## Performance measurements — 2026-10-06
 
 ### Discovery consolidation

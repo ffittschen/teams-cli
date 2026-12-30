@@ -10,12 +10,13 @@ struct CommandHandlers {
     let setHand: (HandTarget) throws -> HandActionResult
     let toggleHand: () throws -> HandActionResult
     let endCall: () throws -> CallEndResult
+    let sendReaction: (ReactionKind) throws -> ReactionResult
 
     static var live: Self {
         Self(readStatus: { try TeamsAccessibilityReader().read(control: $0) },
              setMicrophone: TeamsMicrophoneCommands.set, toggleMicrophone: TeamsMicrophoneCommands.toggle,
              setCamera: TeamsCameraCommands.set, toggleCamera: TeamsCameraCommands.toggle,
              setHand: TeamsHandCommands.set, toggleHand: TeamsHandCommands.toggle,
-             endCall: TeamsCallCommands.end)
+             endCall: TeamsCallCommands.end, sendReaction: TeamsReactionCommands.send)
     }
 }

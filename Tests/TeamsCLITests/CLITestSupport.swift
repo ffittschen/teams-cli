@@ -56,6 +56,8 @@ final class CLIStub {
                                focusUnchanged: true, windows: [], excludedWindows: [], success: true)
     var call = CallEndResult(state: .ended, reason: nil, changed: true, actionAttempted: true,
                             focusUnchanged: true, windows: [], excludedWindows: [], success: true)
+    var reaction = ReactionResult(state: .pressed, reason: nil, actionAttempted: true, focusUnchanged: true,
+                                  windows: [7], excludedWindows: [], success: true)
     var timingClock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     var writeTimings: ((String) throws -> Void)?
     var onStdout: (() -> Void)?
@@ -125,6 +127,9 @@ final class CLIStub {
         }, endCall: {
             try self.record("call:end")
             return self.call
+        }, sendReaction: {
+            try self.record("reaction:\($0.rawValue)")
+            return self.reaction
         })
     }
 }

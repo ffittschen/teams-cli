@@ -136,10 +136,72 @@ final class HandStatusTests: XCTestCase {
         XCTAssertEqual(assess([hangup, control]).state, .unknown)
     }
 
+    func testBarButtonDescriptionSuppliesStateWithoutOwnVideo() {
+        for state in [HandState.raised, .lowered] {
+            let result = assess([hangup, bar(state)])
+            XCTAssertEqual(result.state, state)
+            XCTAssertNil(result.reason)
+            XCTAssertEqual(result.windows, [WindowHandStatus(window: 1, state: state)])
+        }
+    }
+
+    func testReactButtonDescriptionSuppliesStateWhenHandIsInMenu() {
+        for state in [HandState.raised, .lowered] {
+            let result = assess([hangup, react(state)])
+            XCTAssertEqual(result.state, state)
+            XCTAssertNil(result.reason)
+        }
+    }
+
+    func testBarButtonDescriptionWinsOverReactButtonAndOwnVideo() {
+        XCTAssertEqual(assess([hangup, ownVideo(.lowered), react(.lowered), bar(.raised)]).state, .raised)
+        XCTAssertEqual(assess([hangup, ownVideo(.raised), react(.raised), bar(.lowered)]).state, .lowered)
+        XCTAssertEqual(assess([hangup, ownVideo(.lowered), react(.raised)]).state, .raised)
+    }
+
+    func testMissingOrUnknownDescriptionFallsBackToOwnVideo() {
+        for state in [HandState.raised, .lowered] {
+            for text in [nil, "Hand heben"] {
+                XCTAssertEqual(assess([hangup, bar(text), ownVideo(state)]).state, state)
+                XCTAssertEqual(assess([hangup, react(text), ownVideo(state)]).state, state)
+            }
+        }
+    }
+
+    func testUnknownDescriptionWithoutOwnVideoIsUnknown() {
+        for control in [bar("Hand heben"), react("Reagieren oder Hand heben")] {
+            let result = assess([hangup, control])
+            XCTAssertEqual(result.state, .unknown)
+            XCTAssertEqual(result.reason, "unrecognized_hand_description")
+        }
+    }
+
+    func testReactButtonWithoutHandReportsMissingControl() {
+        let result = assess([hangup, react("Send a reaction. Has context menu"), ownVideo(.raised)])
+        XCTAssertEqual(result.state, .unknown)
+        XCTAssertEqual(result.reason, "hand_control_missing")
+    }
+
+    func testConflictingHandButtonsAreUnknown() {
+        for extra in [[], [ownVideo(.raised)]] {
+            let result = assess([hangup, bar(.raised), bar(.lowered)] + extra)
+            XCTAssertEqual(result.state, .unknown)
+            XCTAssertEqual(result.reason, "unrecognized_hand_description")
+        }
+    }
+
     private var hangup: ControlSnapshot { ControlSnapshot(role: "AXButton", identifier: "hangup-button", label: "Leave") }
     private func hand(_ description: String) -> ControlSnapshot {
         ControlSnapshot(role: "AXButton", identifier: "raisehands-button", label: "Raise", detailLabels: [description])
     }
+    private func bar(_ text: String?) -> ControlSnapshot {
+        ControlSnapshot(role: "AXButton", identifier: "raisehands-button", label: "Raise", customContent: text)
+    }
+    private func bar(_ state: HandState) -> ControlSnapshot { bar(HandDescriptionText.bar(raised: state == .raised)) }
+    private func react(_ text: String?) -> ControlSnapshot {
+        ControlSnapshot(role: "AXPopUpButton", identifier: "reaction-menu-button", label: "React", customContent: text)
+    }
+    private func react(_ state: HandState) -> ControlSnapshot { react(HandDescriptionText.menu(raised: state == .raised)) }
     private func ownVideo(_ state: HandState) -> ControlSnapshot {
         ControlSnapshot(role: "AXImage", identifier: "", label: "Myself video, Example, Unmuted, video is on, Fill frame" +
             (state == .raised ? ", Hand raised position 1" : "") + ", Has context menu")

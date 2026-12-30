@@ -318,6 +318,152 @@ final class MediaCommandIntegrationTests: XCTestCase {
         harness.assertFinalized()
     }
 
+    func testHandInMenuIsRaisedAndLowered() throws {
+        for active in [false, true] {
+            let harness = try menuHarness(from: active)
+            assertSuccess(try CommandUnderTest.hand.run(harness), state: CommandUnderTest.hand.state(active: !active), changed: true)
+            XCTAssertEqual(harness.menu.openerPresses.count, 1)
+            XCTAssertEqual(harness.menu.pressed, [harness.menu.button("raisehands-button")])
+            XCTAssertEqual(harness.menu.escapes, [123])
+            XCTAssertFalse(harness.menu.isOpen)
+            harness.assertFinalized()
+        }
+    }
+
+    func testHandAlreadyInRequestedStateNeverOpensMenu() throws {
+        for active in [false, true] {
+            let harness = try menuHarness(from: active)
+            assertSuccess(try CommandUnderTest.hand.run(harness, target: active),
+                          state: CommandUnderTest.hand.state(active: active), changed: false)
+            XCTAssertTrue(harness.menu.openerPresses.isEmpty)
+            harness.assertFinalized()
+        }
+    }
+
+    func testHandInBarNeverOpensMenu() throws {
+        let before = CommandFrame(active: false)
+        let after = CommandFrame(active: true)
+        let harness = try MediaCommandHarness([before, before, after, after])
+        assertSuccess(try CommandUnderTest.hand.run(harness), state: "raised", changed: true)
+        XCTAssertEqual(harness.accessibility.pressed, [CommandUnderTest.hand.button])
+        XCTAssertTrue(harness.menu.openerPresses.isEmpty)
+        XCTAssertTrue(harness.menu.escapes.isEmpty)
+    }
+
+    func testNewButtonElementsAfterMenuKeepTheTarget() throws {
+        let before = CommandFrame.handInMenu(active: false)
+        let after = CommandFrame.handInMenu(active: true, opener: 26, hangup: 22)
+        let harness = try MediaCommandHarness([before, before, after, after])
+        harness.setHandInOpenMenu(raised: false)
+        assertSuccess(try CommandUnderTest.hand.run(harness), state: "raised", changed: true)
+        XCTAssertEqual(harness.menu.pressed.count, 1)
+        harness.assertFinalized()
+    }
+
+    func testNewButtonElementsBeforeMenuAreStillAnotherTarget() throws {
+        let harness = try MediaCommandHarness([.handInMenu(active: false), .handInMenu(active: false, hangup: 22)])
+        assertRefused(try CommandUnderTest.hand.run(harness), reason: "target_changed")
+        XCTAssertTrue(harness.menu.openerPresses.isEmpty)
+    }
+
+    func testDifferentWindowAfterMenuIsTargetChanged() throws {
+        let before = CommandFrame.handInMenu(active: false)
+        let harness = try MediaCommandHarness([before, before, .handInMenu(active: true, window: 20)])
+        harness.setHandInOpenMenu(raised: false)
+        assertUncertain(try CommandUnderTest.hand.run(harness), reason: "target_changed")
+        XCTAssertEqual(harness.menu.pressed.count, 1)
+        harness.assertFinalized()
+    }
+
+    func testOpenMenuBeforeCommandIsLeftAlone() throws {
+        var frame = CommandFrame(active: false)
+        let hand = ControlSnapshot(role: "AXButton", identifier: "raisehands-button", label: "Raise",
+                                   customContent: HandDescriptionText.bar(raised: false))
+        frame.snapshot = TeamsSnapshot(windows: [WindowSnapshot(index: 7, controls: [hand])], complete: true,
+                                       focusUnchanged: true, handles: [7: CallWindowHandles(
+                                        application: .current, window: AXUIElementCreateApplication(10),
+                                        hands: [AXUIElementCreateApplication(45)])])
+        let harness = try MediaCommandHarness([frame])
+        assertRefused(try CommandUnderTest.hand.run(harness), reason: "no_call_controls")
+        XCTAssertTrue(harness.accessibility.pressed.isEmpty)
+        XCTAssertTrue(harness.menu.pressed.isEmpty)
+        XCTAssertTrue(harness.menu.openerPresses.isEmpty)
+        XCTAssertTrue(harness.menu.escapes.isEmpty)
+    }
+
+    func testHandChangedBeforeMenuOpenedIsNotUndone() throws {
+        for active in [false, true] {
+            let harness = try menuHarness(from: active)
+            harness.setHandInOpenMenu(raised: !active)
+            assertRefused(try CommandUnderTest.hand.run(harness), reason: "hand_state_changed")
+            XCTAssertTrue(harness.menu.pressed.isEmpty)
+            XCTAssertEqual(harness.menu.escapes.count, 1)
+            harness.assertFinalized()
+        }
+    }
+
+    func testUnreadableHandInMenuIsStillPressed() throws {
+        let harness = try menuHarness(from: false)
+        harness.accessibility.directDescriptions = [:]
+        assertSuccess(try CommandUnderTest.hand.run(harness), state: "raised", changed: true)
+        XCTAssertEqual(harness.menu.pressed.count, 1)
+    }
+
+    func testMissingHandInMenuIsRefusedAndClosed() throws {
+        let harness = try menuHarness(from: false)
+        harness.menu.buttons["raisehands-button"] = nil
+        assertRefused(try CommandUnderTest.hand.run(harness), reason: "hand_control_missing")
+        XCTAssertEqual(harness.menu.escapes.count, 1)
+        harness.assertFinalized()
+    }
+
+    func testIgnoredHandPressTimesOut() throws {
+        let harness = try MediaCommandHarness([.handInMenu(active: false)])
+        harness.setHandInOpenMenu(raised: false)
+        assertUncertain(try CommandUnderTest.hand.run(harness), reason: "verification_timeout")
+        XCTAssertEqual(harness.menu.pressed.count, 1)
+        XCTAssertEqual(harness.menu.escapes.count, 1)
+        harness.assertFinalized()
+    }
+
+    func testMenuPressErrorIsUncertainAndClosesMenu() throws {
+        let harness = try menuHarness(from: false)
+        harness.accessibility.pressError = .cannotComplete
+        assertUncertain(try CommandUnderTest.hand.run(harness), reason: "action_outcome_unknown")
+        XCTAssertEqual(harness.menu.pressed.count, 1)
+        XCTAssertFalse(harness.menu.isOpen)
+    }
+
+    func testMenuCleanupFailureIsReported() throws {
+        for attempted in [true, false] {
+            let harness = try menuHarness(from: false)
+            harness.menu.closesOnEscape = nil
+            if !attempted { harness.menu.buttons["raisehands-button"] = nil }
+            let result = try CommandUnderTest.hand.run(harness)
+            if attempted {
+                assertUncertain(result, reason: "menu_cleanup_failed")
+            } else {
+                assertRefused(result, reason: "menu_cleanup_failed")
+            }
+            XCTAssertEqual(harness.menu.pressed.count, attempted ? 1 : 0)
+            harness.assertFinalized()
+        }
+    }
+
+    func testMenuCleanupFailureSurvivesFocusAndExposureFailure() throws {
+        for failure in ["focus", "exposure"] {
+            let harness = try menuHarness(from: false)
+            harness.menu.closesOnEscape = nil
+            harness.menu.onButtonPress = { [unowned harness] _ in
+                if failure == "focus" { harness.lifecycle.focus.result = false }
+                else { harness.lifecycle.client.applyWrites = false }
+            }
+            let result = try CommandUnderTest.hand.run(harness)
+            assertUncertain(result, reason: "menu_cleanup_failed")
+            XCTAssertEqual(result.focus, failure == "exposure")
+        }
+    }
+
     func testVerificationReadErrorPreservesAttemptedActionAndCleansUp() throws {
         for command in CommandUnderTest.allCases {
             let harness = try MediaCommandHarness([CommandFrame(active: false)])
@@ -330,6 +476,14 @@ final class MediaCommandIntegrationTests: XCTestCase {
             XCTAssertEqual(harness.waits, 1)
             harness.assertFinalized()
         }
+    }
+
+    private func menuHarness(from active: Bool) throws -> MediaCommandHarness {
+        let before = CommandFrame.handInMenu(active: active)
+        let after = CommandFrame.handInMenu(active: !active)
+        let harness = try MediaCommandHarness([before, before, after, after])
+        harness.setHandInOpenMenu(raised: active)
+        return harness
     }
 
     private func assertSuccess(_ result: CommandTestResult, state: String, changed: Bool,

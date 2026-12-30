@@ -12,6 +12,13 @@ public enum MediaControl: String {
     case camera = "video-button"
     case call = "hangup-button"
     case hand = "raisehands-button"
+    /// The React button, which opens the menu with the reactions.
+    case reaction = "reaction-menu-button"
+
+    /// Teams keeps the hand inside the React menu unless the user drags it into the bar.
+    var identifiers: [String] {
+        self == .hand ? [rawValue, MediaControl.reaction.rawValue] : [rawValue]
+    }
 }
 
 public struct TeamsSnapshot {
@@ -28,14 +35,19 @@ struct CallWindowHandles {
     var cameras: [AXUIElement] = []
     var hangups: [AXUIElement] = []
     var hands: [AXUIElement] = []
+    var reactionMenus: [AXUIElement] = []
+    /// Reactions the user dragged into the bar, by identifier.
+    var reactions: [String: [AXUIElement]] = [:]
     var ownVideos: [AXUIElement] = []
+    var textBoxes: [TextBoxHandle] = []
 
     func buttons(for control: MediaControl) -> [AXUIElement] {
         switch control {
         case .microphone: return microphones
         case .camera: return cameras
         case .call: return hangups
-        case .hand: return hands
+        case .hand: return hands.isEmpty ? reactionMenus : hands
+        case .reaction: return reactionMenus
         }
     }
 }
@@ -108,7 +120,7 @@ public final class TeamsAccessibilityReader {
         // The web tree can appear asynchronously after the role query. Retry once without
         // changing focus or enabling screen-reader mode. The scan itself is bounded.
         if environment.uptime() + 0.25 < deadline && result.snapshot.complete && !result.snapshot.windows.contains(where: { window in
-            window.controls.contains(where: { $0.identifier == control.rawValue })
+            window.controls.contains(where: { control.identifiers.contains($0.identifier) })
         }) {
             timings.measure("discovery_retry_wait") { environment.sleep(0.25) }
             result = try scan(apps, control: control, deadline: deadline)
@@ -226,6 +238,15 @@ public final class TeamsAccessibilityReader {
                             windowHandles.ownVideos.append(node)
                         }
                     }
+                    if control != .call && TextBoxHandle.roles.contains(role) {
+                        // Says nothing about the call, so a failure here leaves the inspection complete.
+                        let box = attributes(node, [kAXFocusedAttribute, "AXDOMIdentifier", kAXIdentifierAttribute],
+                                             group: "text_boxes", scanTimings: scanTimings, branch: branch)
+                        let identifiers = box.values.dropFirst().compactMap { $0 as? String }
+                        windowHandles.textBoxes.append(TextBoxHandle(
+                            element: node, identifier: identifiers.first(where: { !$0.isEmpty }) ?? "",
+                            isFocused: box.values[0] as? Bool == true))
+                    }
                     if role == "AXButton" || role == "AXPopUpButton" {
                         let identity = attributes(node, ["AXDOMIdentifier", kAXIdentifierAttribute],
                                                   group: "button_identifiers", scanTimings: scanTimings, branch: branch)
@@ -249,7 +270,10 @@ public final class TeamsAccessibilityReader {
                             HangupControl.matches(role: role, identifier: $0) ||
                                 (role == "AXButton" &&
                                     (["microphone-button", "video-button", "resume-button"].contains($0) ||
-                                        (control == .hand && $0 == MediaControl.hand.rawValue)))
+                                        (control == .hand && $0 == MediaControl.hand.rawValue) ||
+                                        (control == .reaction && ReactionKind.identifiers.contains($0)))) ||
+                                (role == "AXPopUpButton" && (control == .hand || control == .reaction) &&
+                                    $0 == MediaControl.reaction.rawValue)
                         }) {
                             let text = attributes(node, [kAXDescriptionAttribute, kAXTitleAttribute, kAXHelpAttribute],
                                                   group: "control_labels", scanTimings: scanTimings, branch: branch)
@@ -258,11 +282,25 @@ public final class TeamsAccessibilityReader {
                             }
                             scanTimings?.recordControl(identifier, branch: branch)
                             let label = text.values.compactMap { $0 as? String }.first(where: { !$0.isEmpty }) ?? ""
-                            controls.append(ControlSnapshot(role: role, identifier: identifier, label: label))
+                            var customContent: String?
+                            if control == .hand && control.identifiers.contains(identifier) {
+                                let content = attributes(node, [HandDescription.attribute], group: "custom_content",
+                                                         scanTimings: scanTimings, branch: branch)
+                                if content.failed {
+                                    windowComplete = false
+                                }
+                                customContent = HandDescription.text(from: content.values[0])
+                            }
+                            controls.append(ControlSnapshot(role: role, identifier: identifier, label: label,
+                                                            customContent: customContent))
                             if identifier == "microphone-button" { windowHandles.microphones.append(node) }
                             if identifier == "video-button" { windowHandles.cameras.append(node) }
                             if identifier == "hangup-button" { windowHandles.hangups.append(node) }
                             if identifier == MediaControl.hand.rawValue { windowHandles.hands.append(node) }
+                            if identifier == MediaControl.reaction.rawValue { windowHandles.reactionMenus.append(node) }
+                            if ReactionKind.identifiers.contains(identifier) {
+                                windowHandles.reactions[identifier, default: []].append(node)
+                            }
                         }
                     }
                     if canExcludeMainWindow && probeMainWindow && windowComplete &&
@@ -319,32 +357,8 @@ public final class TeamsAccessibilityReader {
                             scanTimings: AccessibilityDiscoveryTimings?, branch: Int) -> AttributeValues {
         timings?.increment("attribute_calls")
         timings?.increment("batch_attribute_calls")
-        let (raw, error) = timings.measureAggregate(group, record: { duration in
+        return timings.measureAggregate(group, record: { duration in
             scanTimings?.recordRequest(group, durationMS: duration, branch: branch)
-        }) { environment.copyAttributes(element, names) }
-        guard error == .success, let array = raw as? [Any], array.count == names.count else {
-            return AttributeValues(values: Array(repeating: nil, count: names.count), failed: true)
-        }
-        var failed = false
-        let values: [Any?] = array.map { item in
-            if CFGetTypeID(item as CFTypeRef) == AXValueGetTypeID() {
-                let wrapped = item as! AXValue
-                if AXValueGetType(wrapped) == .axError {
-                    var code = AXError.success
-                    AXValueGetValue(wrapped, .axError, &code)
-                    // Absent optional attributes and leaf children are ordinary. Communication
-                    // failures or inaccessible nodes make the overall result inconclusive.
-                    if code != .attributeUnsupported && code != .noValue { failed = true }
-                    return nil
-                }
-            }
-            return item
-        }
-        return AttributeValues(values: values, failed: failed)
+        }) { environment.attributes(element, names) }
     }
-}
-
-private struct AttributeValues {
-    let values: [Any?]
-    let failed: Bool
 }

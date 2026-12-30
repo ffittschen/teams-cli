@@ -1,3 +1,5 @@
+import Foundation
+
 /// Serializes cooperating action commands and changes your own hand state.
 public enum TeamsHandCommands {
     public static func set(_ target: HandTarget) throws -> HandActionResult {
@@ -25,10 +27,12 @@ public enum TeamsHandCommands {
     ) throws -> HandActionResult {
         try TeamsMediaCommandSupport.perform({ focus in
             let backend = AccessibilityHandBackend(accessibility: environment.makeAccessibility(),
-                                                   checkFocus: focus.preserved, waitForUpdate: environment.waitForUpdate)
+                                                   checkFocus: focus.preserved, wait: environment.wait, waitForUpdate: environment.waitForUpdate)
             return try operation(HandController(backend: backend))
         }, environment: environment.lifecycle, onFinalizationFailure: { result, reason, focus in
-            HandActionResult(state: .unknown, reason: reason,
+            // An open menu hides the call controls until the user closes it, so it stays the reported problem.
+            HandActionResult(state: .unknown,
+                             reason: result.reason == MenuCleanupFailed.reason ? MenuCleanupFailed.reason : reason,
                              changed: result.actionAttempted ? nil : false,
                              actionAttempted: result.actionAttempted, focusUnchanged: focus,
                              windows: result.windows, excludedWindows: result.excludedWindows,
@@ -42,11 +46,20 @@ private final class AccessibilityHandBackend: HandBackend {
     private let wait: () -> Void
 
     init(accessibility: any MediaAccessibilityClient, checkFocus: @escaping () -> Bool?,
-         waitForUpdate: @escaping () -> Void) {
-        wait = waitForUpdate
+         wait: @escaping (TimeInterval) -> Void, waitForUpdate: @escaping () -> Void) {
+        self.wait = waitForUpdate
+        let menu = ReactionMenu(control: .hand, accessibility: accessibility, checkFocus: checkFocus, wait: wait,
+                                deadline: accessibility.uptime + 8)
         native = NativeMediaBackend(control: .hand, accessibility: accessibility, checkFocus: checkFocus,
                                     stateChangedReason: "hand_state_changed",
-                                    classify: HandClassifier.assess) { assessment in
+                                    classify: HandClassifier.assess, pressThroughMenu: { target, expectedState in
+            try menu.press(MediaControl.hand.rawValue, missingReason: "hand_control_missing", in: target) { button in
+                // The hand may have changed since the last scan, for example on another device.
+                let hand = MediaButtonSnapshot.read(control: .hand) { accessibility.value(button, $0) }
+                guard let state = HandDescription.state(of: hand), state != expectedState else { return nil }
+                return "hand_state_changed"
+            }
+        }) { assessment in
             guard assessment.state == .raised || assessment.state == .lowered,
                   assessment.windows.count == 1 else { return nil }
             return MediaSelection(state: assessment.state, window: assessment.windows[0].window)

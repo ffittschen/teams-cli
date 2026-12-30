@@ -17,16 +17,21 @@ private struct MediaTargetHandle {
     let pid: pid_t
     let launched: Date
     let window: AXUIElement
-    let button: AXUIElement
-    let hangup: AXUIElement
+    var button: AXUIElement
+    var hangup: AXUIElement
     var ownVideo: AXUIElement?
+    var textBoxes: [TextBoxHandle] = []
+    /// The hand sits inside the React menu, and `button` is the React button that opens it.
+    var isInMenu = false
+    /// Teams rebuilds the bar after the menu was open. From then on the process and window identify the call.
+    var menuWasOpened = false
 
     func matches(_ handles: CallWindowHandles, generation: MediaProcessGeneration, control: MediaControl) -> Bool {
         let buttons = handles.buttons(for: control)
         return generation.pid == pid && generation.launched == launched &&
             buttons.count == 1 && handles.hangups.count == 1 &&
-            CFEqual(window, handles.window) && CFEqual(button, buttons[0]) &&
-            CFEqual(hangup, handles.hangups[0])
+            CFEqual(window, handles.window) &&
+            (menuWasOpened || (CFEqual(button, buttons[0]) && CFEqual(hangup, handles.hangups[0])))
     }
 }
 
@@ -41,8 +46,9 @@ enum MediaButtonSnapshot {
         let identifiers = ["AXDOMIdentifier", kAXIdentifierAttribute].compactMap { value($0) as? String }
         let labels = [kAXDescriptionAttribute, kAXTitleAttribute, kAXHelpAttribute].compactMap { value($0) as? String }
         return ControlSnapshot(role: value(kAXRoleAttribute) as? String ?? "",
-                               identifier: identifiers.contains(control.rawValue) ? control.rawValue : "",
-                               label: labels.first(where: { !$0.isEmpty }) ?? "")
+                               identifier: control.identifiers.first(where: identifiers.contains) ?? "",
+                               label: labels.first(where: { !$0.isEmpty }) ?? "",
+                               customContent: control == .hand ? HandDescription.text(from: value(HandDescription.attribute)) : nil)
     }
 }
 
@@ -55,6 +61,8 @@ final class NativeMediaBackend<Assessment, State: Equatable> {
     private let select: (Assessment) -> MediaSelection<State>?
     private let stateChangedReason: String
     private let timings: CommandTimings?
+    private let pressThroughMenu: ((ReactionMenuTarget, State) throws -> Void)?
+    private let cursor: TextCursor
     private let deadline: TimeInterval
     private var target: MediaTargetHandle?
     /// Only the latest successful sample can authorize one dispatch attempt.
@@ -65,6 +73,7 @@ final class NativeMediaBackend<Assessment, State: Equatable> {
          checkFocus: @escaping () -> Bool?, stateChangedReason: String,
          classify: @escaping ([WindowSnapshot], Bool) -> Assessment,
          timings: CommandTimings? = nil,
+         pressThroughMenu: ((ReactionMenuTarget, State) throws -> Void)? = nil,
          select: @escaping (Assessment) -> MediaSelection<State>?) {
         self.timings = timings
         self.accessibility = accessibility
@@ -73,6 +82,8 @@ final class NativeMediaBackend<Assessment, State: Equatable> {
         self.classify = classify
         self.select = select
         self.stateChangedReason = stateChangedReason
+        self.pressThroughMenu = pressThroughMenu
+        self.cursor = TextCursor(accessibility: accessibility)
         deadline = accessibility.uptime + 8
     }
 
@@ -87,23 +98,29 @@ final class NativeMediaBackend<Assessment, State: Equatable> {
             timings?.detail("complete", String(snapshot.complete))
             return snapshot
         }
+        // Only has something to do after the press.
+        cursor.check(snapshot)
         let assessment = classify(snapshot.windows, snapshot.complete)
         guard let selected = select(assessment),
               let handles = snapshot.handles[selected.window],
               handles.buttons(for: control).count == 1, handles.hangups.count == 1,
-              control != .hand || handles.ownVideos.count == 1,
               let generation = accessibility.generation(of: handles.application) else {
             return NativeMediaObservation(assessment: assessment, targetID: nil, canPress: false)
         }
         let button = handles.buttons(for: control)[0]
-        if target?.matches(handles, generation: generation, control: control) != true {
+        if target?.matches(handles, generation: generation, control: control) == true {
+            target?.button = button
+            target?.hangup = handles.hangups[0]
+        } else {
             target = MediaTargetHandle(id: UUID().uuidString, pid: generation.pid,
                                        launched: generation.launched, window: handles.window,
                                        button: button, hangup: handles.hangups[0])
         }
+        target?.textBoxes = handles.textBoxes
+        target?.isInMenu = control == .hand && handles.hands.isEmpty
         // Self-video tiles can rerender independently of the call/control identity.
         // Retain the current scan's handle for a fresh state read immediately before pressing.
-        target?.ownVideo = control == .hand ? handles.ownVideos.first : nil
+        target?.ownVideo = control == .hand && handles.ownVideos.count == 1 ? handles.ownVideos[0] : nil
         // A temporarily disabled camera retains its identity while Teams starts it.
         let observation = NativeMediaObservation(assessment: assessment, targetID: target?.id,
                                                  canPress: accessibility.canPress(button))
@@ -112,7 +129,7 @@ final class NativeMediaBackend<Assessment, State: Equatable> {
     }
 
     func press(targetID: String, expectedState: State) throws {
-        let button = try timings.measure("dispatch_validation") {
+        let target = try timings.measure("dispatch_validation") {
             // The controller has just rescanned eligibility, hold exclusions and identity.
             // Consume that evidence once instead of repeating the full tree traversal.
             // Direct state, process, readiness and focus checks below remain fresh.
@@ -152,9 +169,19 @@ final class NativeMediaBackend<Assessment, State: Equatable> {
             guard accessibility.uptime < deadline else {
                 throw MediaPressRejected(reason: "preflight_failed")
             }
-            return target.button
+            return target
         }
-        let error = timings.measure("ax_press") { accessibility.press(button) }
+        if target.isInMenu {
+            // Pressing the React button only opens the menu, so it never stands in for the hand.
+            guard let pressThroughMenu else { throw MediaPressRejected(reason: "control_unavailable") }
+            self.target?.menuWasOpened = true
+            try pressThroughMenu(ReactionMenuTarget(pid: target.pid, launched: target.launched, window: target.window,
+                                                    opener: target.button, textBoxes: target.textBoxes), expectedState)
+            return
+        }
+        cursor.remember(target.textBoxes, in: target.window, of: target.pid)
+        let error = timings.measure("ax_press") { accessibility.press(target.button) }
+        cursor.refocus()
         guard error == .success else { throw AccessibilityActionError.pressFailed(error.rawValue) }
     }
 
