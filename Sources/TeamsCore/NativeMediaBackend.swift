@@ -41,8 +41,9 @@ enum MediaButtonSnapshot {
         let identifiers = ["AXDOMIdentifier", kAXIdentifierAttribute].compactMap { value($0) as? String }
         let labels = [kAXDescriptionAttribute, kAXTitleAttribute, kAXHelpAttribute].compactMap { value($0) as? String }
         return ControlSnapshot(role: value(kAXRoleAttribute) as? String ?? "",
-                               identifier: identifiers.contains(control.rawValue) ? control.rawValue : "",
-                               label: labels.first(where: { !$0.isEmpty }) ?? "")
+                               identifier: control.identifiers.first(where: identifiers.contains) ?? "",
+                               label: labels.first(where: { !$0.isEmpty }) ?? "",
+                               customContent: control == .hand ? HandDescription.text(from: value(HandDescription.attribute)) : nil)
     }
 }
 
@@ -91,7 +92,6 @@ final class NativeMediaBackend<Assessment, State: Equatable> {
         guard let selected = select(assessment),
               let handles = snapshot.handles[selected.window],
               handles.buttons(for: control).count == 1, handles.hangups.count == 1,
-              control != .hand || handles.ownVideos.count == 1,
               let generation = accessibility.generation(of: handles.application) else {
             return NativeMediaObservation(assessment: assessment, targetID: nil, canPress: false)
         }
@@ -103,7 +103,7 @@ final class NativeMediaBackend<Assessment, State: Equatable> {
         }
         // Self-video tiles can rerender independently of the call/control identity.
         // Retain the current scan's handle for a fresh state read immediately before pressing.
-        target?.ownVideo = control == .hand ? handles.ownVideos.first : nil
+        target?.ownVideo = control == .hand && handles.ownVideos.count == 1 ? handles.ownVideos[0] : nil
         // A temporarily disabled camera retains its identity while Teams starts it.
         let observation = NativeMediaObservation(assessment: assessment, targetID: target?.id,
                                                  canPress: accessibility.canPress(button))

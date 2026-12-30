@@ -4,12 +4,16 @@ public struct ControlSnapshot: Codable, Equatable {
     public let label: String
     /// Additional accessible action descriptions, when exposed separately from the title.
     public let detailLabels: [String]?
+    /// Description attached as accessibility custom content, read only for the hand and React buttons.
+    public let customContent: String?
 
-    public init(role: String, identifier: String, label: String, detailLabels: [String]? = nil) {
+    public init(role: String, identifier: String, label: String, detailLabels: [String]? = nil,
+                customContent: String? = nil) {
         self.role = role
         self.identifier = identifier
         self.label = label
         self.detailLabels = detailLabels
+        self.customContent = customContent
     }
 }
 

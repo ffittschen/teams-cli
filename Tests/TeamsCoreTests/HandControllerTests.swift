@@ -386,12 +386,9 @@ final class HandControllerTests: XCTestCase {
         }
     }
 
-    func testPreDispatchSnapshotReadsOwnVideoForBothStatesWithoutReadingTooltip() {
+    func testPreDispatchSnapshotReadsOwnVideoForBothStatesWhenDescriptionIsMissing() {
         let buttonAttributes = ["AXRole": "AXButton", "AXDOMIdentifier": "raisehands-button", "AXDescription": "Raise"]
-        let button = MediaButtonSnapshot.read(control: .hand) {
-            XCTAssertNotEqual($0, "AXCustomContent")
-            return buttonAttributes[$0]
-        }
+        let button = MediaButtonSnapshot.read(control: .hand) { buttonAttributes[$0] }
         for state in [HandState.raised, .lowered] {
             let attributes = ["AXRole": "AXImage", "AXDescription": ownVideo(state).label]
             let indicator = OwnVideoHandIndicator.read { attributes[$0] }

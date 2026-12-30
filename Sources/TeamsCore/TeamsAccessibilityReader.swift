@@ -12,6 +12,11 @@ public enum MediaControl: String {
     case camera = "video-button"
     case call = "hangup-button"
     case hand = "raisehands-button"
+
+    /// Teams keeps the hand inside the React menu unless the user drags it into the bar.
+    var identifiers: [String] {
+        self == .hand ? [rawValue, HandDescription.menuIdentifier] : [rawValue]
+    }
 }
 
 public struct TeamsSnapshot {
@@ -28,6 +33,7 @@ struct CallWindowHandles {
     var cameras: [AXUIElement] = []
     var hangups: [AXUIElement] = []
     var hands: [AXUIElement] = []
+    var reactionMenus: [AXUIElement] = []
     var ownVideos: [AXUIElement] = []
 
     func buttons(for control: MediaControl) -> [AXUIElement] {
@@ -35,7 +41,7 @@ struct CallWindowHandles {
         case .microphone: return microphones
         case .camera: return cameras
         case .call: return hangups
-        case .hand: return hands
+        case .hand: return hands.isEmpty ? reactionMenus : hands
         }
     }
 }
@@ -108,7 +114,7 @@ public final class TeamsAccessibilityReader {
         // The web tree can appear asynchronously after the role query. Retry once without
         // changing focus or enabling screen-reader mode. The scan itself is bounded.
         if environment.uptime() + 0.25 < deadline && result.snapshot.complete && !result.snapshot.windows.contains(where: { window in
-            window.controls.contains(where: { $0.identifier == control.rawValue })
+            window.controls.contains(where: { control.identifiers.contains($0.identifier) })
         }) {
             timings.measure("discovery_retry_wait") { environment.sleep(0.25) }
             result = try scan(apps, control: control, deadline: deadline)
@@ -249,7 +255,8 @@ public final class TeamsAccessibilityReader {
                             HangupControl.matches(role: role, identifier: $0) ||
                                 (role == "AXButton" &&
                                     (["microphone-button", "video-button", "resume-button"].contains($0) ||
-                                        (control == .hand && $0 == MediaControl.hand.rawValue)))
+                                        (control == .hand && $0 == MediaControl.hand.rawValue))) ||
+                                (role == "AXPopUpButton" && control == .hand && $0 == HandDescription.menuIdentifier)
                         }) {
                             let text = attributes(node, [kAXDescriptionAttribute, kAXTitleAttribute, kAXHelpAttribute],
                                                   group: "control_labels", scanTimings: scanTimings, branch: branch)
@@ -258,11 +265,22 @@ public final class TeamsAccessibilityReader {
                             }
                             scanTimings?.recordControl(identifier, branch: branch)
                             let label = text.values.compactMap { $0 as? String }.first(where: { !$0.isEmpty }) ?? ""
-                            controls.append(ControlSnapshot(role: role, identifier: identifier, label: label))
+                            var customContent: String?
+                            if control == .hand && control.identifiers.contains(identifier) {
+                                let content = attributes(node, [HandDescription.attribute], group: "custom_content",
+                                                         scanTimings: scanTimings, branch: branch)
+                                if content.failed {
+                                    windowComplete = false
+                                }
+                                customContent = HandDescription.text(from: content.values[0])
+                            }
+                            controls.append(ControlSnapshot(role: role, identifier: identifier, label: label,
+                                                            customContent: customContent))
                             if identifier == "microphone-button" { windowHandles.microphones.append(node) }
                             if identifier == "video-button" { windowHandles.cameras.append(node) }
                             if identifier == "hangup-button" { windowHandles.hangups.append(node) }
                             if identifier == MediaControl.hand.rawValue { windowHandles.hands.append(node) }
+                            if identifier == HandDescription.menuIdentifier { windowHandles.reactionMenus.append(node) }
                         }
                     }
                     if canExcludeMainWindow && probeMainWindow && windowComplete &&

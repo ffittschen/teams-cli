@@ -32,7 +32,8 @@ public struct HandAssessment {
     }
 }
 
-/// Reads the user's own video-tile indicator. Button descriptions can remain stale after AXPress.
+/// Reads the description of the hand button, or of the React button that contains it, and falls back to
+/// the user's own video tile. Button labels stay the same in both states and never supply one.
 public enum HandClassifier {
     public static func assess(_ windows: [WindowSnapshot], complete: Bool) -> HandAssessment {
         let selection = CallWindowSelection(windows)
@@ -50,12 +51,19 @@ public enum HandClassifier {
     }
 
     private static func classify(_ window: WindowSnapshot) -> (state: HandState, reason: String?) {
-        let buttons = window.controls.filter {
-            $0.role == "AXButton" && $0.identifier == "raisehands-button"
+        let bar = window.controls.filter(HandDescription.isHandButton)
+        let menus = window.controls.filter(HandDescription.offersHand)
+        guard !bar.isEmpty || !menus.isEmpty else { return (.unknown, "hand_control_missing") }
+        for buttons in [bar, menus] {
+            let states = Set(buttons.compactMap(HandDescription.state))
+            guard states.count <= 1 else { return (.unknown, "unrecognized_hand_description") }
+            if let state = states.first { return (state, nil) }
         }
-        guard !buttons.isEmpty else { return (.unknown, "hand_control_missing") }
         let indicators = window.controls.filter { OwnVideoHandIndicator.matches($0) }
-        guard !indicators.isEmpty else { return (.unknown, "own_video_missing") }
+        guard !indicators.isEmpty else {
+            let described = (bar + menus).contains { $0.customContent != nil }
+            return (.unknown, described ? "unrecognized_hand_description" : "own_video_missing")
+        }
         guard indicators.count == 1 else { return (.ambiguous, "multiple_own_videos") }
         guard let state = OwnVideoHandIndicator.state(for: indicators[0].label) else {
             return (.unknown, "unrecognized_own_video_label")

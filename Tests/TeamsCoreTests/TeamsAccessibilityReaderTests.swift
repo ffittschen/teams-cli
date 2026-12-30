@@ -189,6 +189,60 @@ final class TeamsAccessibilityReaderTests: XCTestCase {
         XCTAssertTrue(stub.sleeps.isEmpty)
     }
 
+    func testHandReadRecordsReactButtonAndDescriptions() throws {
+        let stub = AccessibilityReaderStub()
+        let hand = stub.button("raisehands-button", label: "Raise")
+        let react = stub.node("AXPopUpButton", attributes: ["AXDOMIdentifier": "reaction-menu-button"])
+        let wrongRole = stub.button("reaction-menu-button")
+        stub.values[hand]?[HandDescription.attribute] = HandDescriptionText.archived(HandDescriptionText.bar(raised: true))
+        stub.values[react]?[HandDescription.attribute] = HandDescriptionText.archived(HandDescriptionText.reactionsOnly)
+        stub.window([stub.button("hangup-button", label: "Leave"), hand, react, wrongRole])
+        let result = try stub.read(control: .hand)
+        XCTAssertTrue(result.complete)
+        XCTAssertEqual(result.handles[1]?.hands, [hand])
+        XCTAssertEqual(result.handles[1]?.reactionMenus, [react])
+        XCTAssertEqual(result.handles[1]?.buttons(for: .hand), [hand])
+        XCTAssertEqual(result.windows[0].controls.map(\.customContent),
+                       [nil, HandDescriptionText.bar(raised: true), HandDescriptionText.reactionsOnly])
+        XCTAssertEqual(HandClassifier.assess(result.windows, complete: result.complete).state, .raised)
+    }
+
+    func testReactButtonStandsInForAMissingHandButtonWithoutRetry() throws {
+        let stub = AccessibilityReaderStub()
+        let react = stub.node("AXPopUpButton", attributes: [
+            "AXDOMIdentifier": "reaction-menu-button",
+            HandDescription.attribute: HandDescriptionText.archived(HandDescriptionText.menu(raised: false))
+        ])
+        stub.window([stub.button("hangup-button", label: "Leave"), react])
+        let result = try stub.read(control: .hand)
+        XCTAssertEqual(result.handles[1]?.buttons(for: .hand), [react])
+        XCTAssertEqual(HandClassifier.assess(result.windows, complete: result.complete).state, .lowered)
+        XCTAssertTrue(stub.sleeps.isEmpty)
+    }
+
+    func testOtherControlReadsIgnoreReactButtonAndDescriptions() throws {
+        for control in [MediaControl.microphone, .camera, .call] {
+            let stub = AccessibilityReaderStub()
+            let react = stub.node("AXPopUpButton", attributes: ["AXDOMIdentifier": "reaction-menu-button"])
+            stub.window([stub.button(control.rawValue), stub.button("raisehands-button"), react])
+            let result = try stub.read(control: control)
+            XCTAssertEqual(result.windows[0].controls.map(\.identifier), [control.rawValue])
+            XCTAssertEqual(result.handles[1]?.reactionMenus, [])
+            XCTAssertFalse(stub.batchReads.contains { $0.names.contains(HandDescription.attribute) })
+        }
+    }
+
+    func testFailedDescriptionReadMakesHandInspectionIncomplete() throws {
+        for identifier in ["raisehands-button", "reaction-menu-button"] {
+            let stub = AccessibilityReaderStub()
+            let button = stub.node(identifier == "raisehands-button" ? "AXButton" : "AXPopUpButton", attributes: [
+                "AXDOMIdentifier": identifier, HandDescription.attribute: readerAXError(.cannotComplete)
+            ])
+            stub.window([stub.button("hangup-button", label: "Leave"), button])
+            XCTAssertFalse(try stub.read(control: .hand).complete, identifier)
+        }
+    }
+
     func testOtherControlReadsSkipHandButtonsAndImageDescriptions() throws {
         for control in [MediaControl.microphone, .camera, .call] {
             let stub = AccessibilityReaderStub()
