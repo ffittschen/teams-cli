@@ -8,8 +8,8 @@ struct ReactionMenuTarget {
     let window: AXUIElement
     /// The React button in the bar.
     let opener: AXUIElement
-    /// A text box in that window had the focus when it was last read.
-    var textBoxFocused = false
+    /// Text boxes in that window when it was last read.
+    var textBoxes: [TextBoxHandle] = []
 }
 
 /// The menu could not be confirmed closed. `attempted` tells whether the button inside it was pressed.
@@ -23,7 +23,8 @@ struct MenuPressFailed: Error {
     let code: Int32
 }
 
-/// Opens Teams' React menu, presses one button in it once and closes the menu again.
+/// Opens Teams' React menu, presses one button in it once, closes the menu again and gives the
+/// keyboard focus back to the text box that had it.
 ///
 /// Closing is the only place that sends a key: Escape, to the pinned Teams process, right after a read
 /// that found the menu open in the pinned window. No other way to close the menu works reliably.
@@ -43,14 +44,18 @@ final class ReactionMenu {
     private let checkFocus: () -> Bool?
     private let wait: (TimeInterval) -> Void
     private let deadline: TimeInterval
+    private let control: MediaControl
+    private let cursor: TextCursor
     /// No read starts, and no polling continues, after this time.
     private var limit: TimeInterval
     private var openerPresses = 0
     private var escapes = 0
 
-    init(accessibility: any MediaAccessibilityClient, checkFocus: @escaping () -> Bool?,
+    init(control: MediaControl, accessibility: any MediaAccessibilityClient, checkFocus: @escaping () -> Bool?,
          wait: @escaping (TimeInterval) -> Void, deadline: TimeInterval) {
+        self.control = control
         self.accessibility = accessibility
+        cursor = TextCursor(accessibility: accessibility, wait: wait)
         self.checkFocus = checkFocus
         self.wait = wait
         self.deadline = deadline
@@ -60,6 +65,7 @@ final class ReactionMenu {
     /// `validate` returns a rejection reason, or nil to allow the press.
     func press(_ identifier: String, missingReason: String, in target: ReactionMenuTarget,
                validate: (AXUIElement) -> String?) throws {
+        cursor.remember(target.textBoxes, in: target.window, of: target.pid)
         limit = deadline
         openerPresses = 0
         escapes = 0
@@ -80,8 +86,10 @@ final class ReactionMenu {
         if openerPresses > 0 {
             limit = accessibility.uptime + Timing.cleanup
             guard cleanUp(target, unansweredPresses: opened ? openerPresses - 1 : openerPresses) else {
+                // The menu may still be open and needs the focus to be closed.
                 throw MenuCleanupFailed(attempted: attempted)
             }
+            cursor.restore(control: control)
         }
         if let failure { throw failure }
     }
@@ -92,9 +100,7 @@ final class ReactionMenu {
             guard processMatches(target) else { throw MediaPressRejected(reason: "target_changed") }
             guard accessibility.uptime < deadline else { throw MediaPressRejected(reason: "preflight_failed") }
             // Keys typed while the menu is open would press its buttons.
-            guard !accessibility.isTyping(in: target.pid, textBoxFocused: target.textBoxFocused) else {
-                throw MediaPressRejected(reason: "typing_in_teams")
-            }
+            guard !isTyping(target) else { throw MediaPressRejected(reason: "typing_in_teams") }
             // Teams sometimes ignores this press. Repeating it is safe because an open menu is
             // observable; the result code is not evidence either way.
             openerPresses += 1
@@ -196,6 +202,17 @@ final class ReactionMenu {
         let remaining = limit - accessibility.uptime
         guard remaining > 0 else { return .unavailable }
         return accessibility.reactionMenu(in: target.window, timeout: min(Timing.read, remaining))
+    }
+
+    private func isTyping(_ target: ReactionMenuTarget) -> Bool {
+        let textBoxFocused = target.textBoxes.contains(where: \.isFocused)
+        switch accessibility.keyboardFocus(in: target.pid) {
+        case .otherApp: return false
+        case .textBox: return true
+        case .unreadable: return textBoxFocused
+        // An ignored press on React has taken the focus away from the text box.
+        case .otherElement: return openerPresses > 0 && textBoxFocused
+        }
     }
 
     private func processMatches(_ target: ReactionMenuTarget) -> Bool {

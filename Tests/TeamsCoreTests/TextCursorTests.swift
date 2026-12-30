@@ -58,6 +58,10 @@ final class TextCursorTests: XCTestCase {
         XCTAssertTrue(try CommandUnderTest.hand.run(harness).success)
         XCTAssertEqual(harness.accessibility.chat?.isFocused, true)
         XCTAssertEqual(focusChanges(harness), 1)
+        // Given back before the verification waits, which take longer.
+        let events = harness.lifecycle.events
+        let escape = try XCTUnwrap(events.lastIndex(of: "escape")), focus = try XCTUnwrap(events.firstIndex(of: "chat focus"))
+        XCTAssertEqual(events[escape..<focus].filter { $0 == "sample" }.count, 1)
         harness.assertFinalized()
     }
 
@@ -117,7 +121,7 @@ final class TextCursorTests: XCTestCase {
             let client = CommandAccessibilityStub([CommandFrame(active: true)])
             client.chat = ChatBoxSimulation(element: replaced, isFocused: false)
             let cursor = TextCursor(accessibility: client)
-            cursor.remember([TextBoxHandle(element: element, identifier: before, isFocused: true)], in: window)
+            cursor.remember([TextBoxHandle(element: element, identifier: before, isFocused: true)], in: window, of: 123)
             cursor.check(snapshot(window, after.map { TextBoxHandle(element: replaced, identifier: $0, isFocused: false) }))
             XCTAssertEqual(client.chat?.isFocused, found, "\(before) \(after)")
         }
@@ -129,16 +133,59 @@ final class TextCursorTests: XCTestCase {
         client.chat = ChatBoxSimulation(isFocused: false)
         let cursor = TextCursor(accessibility: client)
         cursor.remember([TextBoxHandle(element: element, identifier: "chat", isFocused: true)],
-                        in: AXUIElementCreateApplication(10))
+                        in: AXUIElementCreateApplication(10), of: 123)
         cursor.check(snapshot(AXUIElementCreateApplication(20),
                               [TextBoxHandle(element: element, identifier: "chat", isFocused: false)]))
         XCTAssertEqual(client.chat?.isFocused, false)
     }
 
+    func testUserInAnotherTeamsWindowKeepsTheFocusThere() throws {
+        for command in CommandUnderTest.allCases {
+            let harness = try barHarness()
+            harness.accessibility.chat = ChatBoxSimulation()
+            harness.accessibility.usesAnotherWindow = true
+            XCTAssertTrue(try command.run(harness).success)
+            XCTAssertEqual(focusChanges(harness), 0)
+        }
+        for reaction in [false, true] {
+            let harness = try menuHarness()
+            harness.menu.onButtonPress = { [unowned harness] _ in harness.accessibility.usesAnotherWindow = true }
+            if reaction {
+                XCTAssertTrue(try TeamsReactionCommands.send(.like, environment: harness.environment).success)
+            } else {
+                XCTAssertTrue(try CommandUnderTest.hand.run(harness).success)
+            }
+            XCTAssertEqual(focusChanges(harness), 0)
+        }
+    }
+
+    func testFocusIsOnlyCorrectedUntilTheTextBoxHasIt() throws {
+        let harness = try barHarness()
+        harness.accessibility.chat = ChatBoxSimulation()
+        // The user moves on after the first read that found the cursor back in the chat box.
+        harness.accessibility.onRead = { [unowned harness] in
+            if harness.accessibility.reads.count == 4 { harness.accessibility.chat?.isFocused = false }
+        }
+        XCTAssertTrue(try CommandUnderTest.microphone.run(harness).success)
+        XCTAssertEqual(focusChanges(harness), 1)
+    }
+
+    func testRefusalBeforeTheMenuOpensLeavesTheFocusAlone() throws {
+        let harness = try menuHarness()
+        // The user clicks out of the chat box just before the command is refused.
+        harness.accessibility.keyboardFocus = .textBox
+        harness.accessibility.onRead = { [unowned harness] in
+            if harness.accessibility.reads.count == 3 { harness.accessibility.chat?.isFocused = false }
+        }
+        XCTAssertEqual(try CommandUnderTest.hand.run(harness).reason, "typing_in_teams")
+        XCTAssertEqual(harness.accessibility.reads.count, 2)
+        XCTAssertEqual(focusChanges(harness), 0)
+    }
+
     func testMenuCommandsAreRefusedWhileTyping() throws {
         for reaction in [false, true] {
             let harness = try menuHarness()
-            harness.accessibility.typing = true
+            harness.accessibility.keyboardFocus = .textBox
             let refused: (reason: String?, attempted: Bool, success: Bool)
             if reaction {
                 let result = try TeamsReactionCommands.send(.like, environment: harness.environment)
@@ -160,7 +207,7 @@ final class TextCursorTests: XCTestCase {
         for command in CommandUnderTest.allCases {
             let harness = try barHarness()
             harness.accessibility.chat = ChatBoxSimulation()
-            harness.accessibility.typing = true
+            harness.accessibility.keyboardFocus = .textBox
             XCTAssertTrue(try command.run(harness).success)
             XCTAssertEqual(harness.accessibility.chat?.isFocused, true)
         }

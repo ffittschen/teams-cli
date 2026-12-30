@@ -72,7 +72,7 @@ final class NativeMediaBackend<Assessment, State: Equatable> {
     init(control: MediaControl, accessibility: any MediaAccessibilityClient,
          checkFocus: @escaping () -> Bool?, stateChangedReason: String,
          classify: @escaping ([WindowSnapshot], Bool) -> Assessment,
-         timings: CommandTimings? = nil, cursor: TextCursor? = nil,
+         timings: CommandTimings? = nil,
          pressThroughMenu: ((ReactionMenuTarget, State) throws -> Void)? = nil,
          select: @escaping (Assessment) -> MediaSelection<State>?) {
         self.timings = timings
@@ -83,7 +83,7 @@ final class NativeMediaBackend<Assessment, State: Equatable> {
         self.select = select
         self.stateChangedReason = stateChangedReason
         self.pressThroughMenu = pressThroughMenu
-        self.cursor = cursor ?? TextCursor(accessibility: accessibility)
+        self.cursor = TextCursor(accessibility: accessibility)
         deadline = accessibility.uptime + 8
     }
 
@@ -98,7 +98,7 @@ final class NativeMediaBackend<Assessment, State: Equatable> {
             timings?.detail("complete", String(snapshot.complete))
             return snapshot
         }
-        // Does nothing before the press.
+        // Only has something to do after the press.
         cursor.check(snapshot)
         let assessment = classify(snapshot.windows, snapshot.complete)
         guard let selected = select(assessment),
@@ -175,23 +175,11 @@ final class NativeMediaBackend<Assessment, State: Equatable> {
             // Pressing the React button only opens the menu, so it never stands in for the hand.
             guard let pressThroughMenu else { throw MediaPressRejected(reason: "control_unavailable") }
             self.target?.menuWasOpened = true
-            cursor.remember(target.textBoxes, in: target.window)
-            do {
-                try pressThroughMenu(ReactionMenuTarget(pid: target.pid, launched: target.launched, window: target.window,
-                                                        opener: target.button,
-                                                        textBoxFocused: target.textBoxes.contains(where: \.isFocused)),
-                                     expectedState)
-            } catch let failure as MenuCleanupFailed {
-                // The menu may still be open and needs the focus to be closed.
-                throw failure
-            } catch {
-                cursor.restore(control: control)
-                throw error
-            }
-            cursor.restore(control: control)
+            try pressThroughMenu(ReactionMenuTarget(pid: target.pid, launched: target.launched, window: target.window,
+                                                    opener: target.button, textBoxes: target.textBoxes), expectedState)
             return
         }
-        cursor.remember(target.textBoxes, in: target.window)
+        cursor.remember(target.textBoxes, in: target.window, of: target.pid)
         let error = timings.measure("ax_press") { accessibility.press(target.button) }
         cursor.refocus()
         guard error == .success else { throw AccessibilityActionError.pressFailed(error.rawValue) }

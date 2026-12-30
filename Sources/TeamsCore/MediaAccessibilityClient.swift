@@ -6,6 +6,15 @@ struct MediaProcessGeneration: Equatable {
     let launched: Date
 }
 
+/// Where the user's typing goes.
+enum TeamsKeyboardFocus {
+    case otherApp
+    case textBox
+    case otherElement
+    /// Teams is in front, but does not tell which element has the focus.
+    case unreadable
+}
+
 /// Native operations used by media discovery and dispatch. Injectable so their
 /// ordering and preflight lifetime can be tested without accessing Teams.
 protocol MediaAccessibilityClient {
@@ -19,9 +28,9 @@ protocol MediaAccessibilityClient {
     func reactionMenu(in window: AXUIElement, timeout: TimeInterval) -> ReactionMenuRead
     /// Moves Teams' own keyboard focus. Never activates Teams.
     func focus(_ element: AXUIElement) -> AXError
-    /// Whether the user's typing goes into a text box of this process. `textBoxFocused` decides when
-    /// Teams is in front but does not tell which element has the focus.
-    func isTyping(in pid: pid_t, textBoxFocused: Bool) -> Bool
+    func keyboardFocus(in pid: pid_t) -> TeamsKeyboardFocus
+    /// Whether the user last used another window of this process.
+    func usesAnotherWindow(than window: AXUIElement, in pid: pid_t) -> Bool
     /// Posts one Escape to this process only. Returns false if the event could not be created.
     func postEscape(to pid: pid_t) -> Bool
 }
@@ -77,12 +86,24 @@ struct SystemMediaAccessibilityClient: MediaAccessibilityClient {
         return environment.setFocused(element)
     }
 
-    func isTyping(in pid: pid_t, textBoxFocused: Bool) -> Bool {
-        guard environment.frontmostPID() == pid else { return false }
-        guard let focused = value(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute),
-              CFGetTypeID(focused) == AXUIElementGetTypeID(),
-              let role = value(focused as! AXUIElement, kAXRoleAttribute) as? String else { return textBoxFocused }
-        return role == "AXComboBox" || TextBoxHandle.roles.contains(role)
+    func keyboardFocus(in pid: pid_t) -> TeamsKeyboardFocus {
+        guard environment.frontmostPID() == pid else { return .otherApp }
+        guard let focused = element(kAXFocusedUIElementAttribute, of: pid),
+              let role = value(focused, kAXRoleAttribute) as? String else { return .unreadable }
+        return role == "AXComboBox" || TextBoxHandle.roles.contains(role) ? .textBox : .otherElement
+    }
+
+    func usesAnotherWindow(than window: AXUIElement, in pid: pid_t) -> Bool {
+        guard let used = element(kAXFocusedWindowAttribute, of: pid) ?? element(kAXMainWindowAttribute, of: pid) else {
+            return environment.frontmostPID() == pid
+        }
+        return !CFEqual(used, window)
+    }
+
+    private func element(_ name: String, of pid: pid_t) -> AXUIElement? {
+        guard let value = value(AXUIElementCreateApplication(pid), name),
+              CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
     }
 
     func postEscape(to pid: pid_t) -> Bool {

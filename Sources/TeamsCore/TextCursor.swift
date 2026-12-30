@@ -13,7 +13,8 @@ struct TextBoxHandle {
 /// Gives the keyboard focus inside Teams back to the text box that had it before a press.
 ///
 /// Every press moves it to the pressed button or the page, where the next keys the user types would
-/// press buttons. Nothing is focused unless a text box in the call window had the focus.
+/// press buttons. Nothing is focused unless a text box in the call window had the focus, and nothing
+/// once the user has moved to another text box or another Teams window.
 final class TextCursor {
     private enum Timing {
         static let attempts = 3
@@ -23,7 +24,8 @@ final class TextCursor {
 
     private let accessibility: any MediaAccessibilityClient
     private let wait: (TimeInterval) -> Void
-    private var origin: (window: AXUIElement, box: TextBoxHandle)?
+    /// Cleared once the text box has the focus again, so that the user can move on.
+    private var origin: (pid: pid_t, window: AXUIElement, box: TextBoxHandle)?
 
     init(accessibility: any MediaAccessibilityClient, wait: @escaping (TimeInterval) -> Void = { _ in }) {
         self.accessibility = accessibility
@@ -31,15 +33,15 @@ final class TextCursor {
     }
 
     /// Call with the last read before a press.
-    func remember(_ textBoxes: [TextBoxHandle], in window: AXUIElement) {
+    func remember(_ textBoxes: [TextBoxHandle], in window: AXUIElement, of pid: pid_t) {
         let focused = textBoxes.filter(\.isFocused)
-        origin = focused.count == 1 ? (window, focused[0]) : nil
+        origin = focused.count == 1 ? (pid, window, focused[0]) : nil
     }
 
     /// Right after pressing a button in the bar. Teams handles both requests in order, so this needs no wait.
     func refocus() {
         guard let origin else { return }
-        _ = accessibility.focus(origin.box.element)
+        focus(origin.box.element)
     }
 
     /// Corrects the focus from a later read. Returns true once a text box has it, or if none had it before.
@@ -48,15 +50,24 @@ final class TextCursor {
         guard let origin else { return true }
         guard let handles = snapshot.handles.values.first(where: { CFEqual($0.window, origin.window) }) else { return false }
         // If this is another text box, the user moved there.
-        if handles.textBoxes.contains(where: \.isFocused) { return true }
+        if handles.textBoxes.contains(where: \.isFocused) {
+            self.origin = nil
+            return true
+        }
         // Teams replaces the elements while the React menu is open.
         let matches = handles.textBoxes.filter {
             CFEqual($0.element, origin.box.element) ||
                 (!$0.identifier.isEmpty && $0.identifier == origin.box.identifier)
         }
         guard matches.count == 1 else { return false }
-        _ = accessibility.focus(matches[0].element)
+        focus(matches[0].element)
         return false
+    }
+
+    /// Text meant for a chat in another Teams window must never end up in the meeting chat.
+    private func focus(_ element: AXUIElement) {
+        guard let origin, !accessibility.usesAnotherWindow(than: origin.window, in: origin.pid) else { return }
+        _ = accessibility.focus(element)
     }
 
     /// Reads the window again to find the text box and to confirm its focus. Best effort.

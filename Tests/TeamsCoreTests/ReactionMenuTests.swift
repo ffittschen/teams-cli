@@ -47,10 +47,29 @@ final class ReactionMenuTests: XCTestCase {
         for presses in 0...1 {
             let client = MenuClient()
             client.menu.opensOnPress = nil
-            client.typing = { client, _ in client.menu.openerPresses.count == presses }
+            client.keyboardFocus = { $0.menu.openerPresses.count == presses ? .textBox : .otherElement }
             assertRejected("typing_in_teams") { try press(client) }
             XCTAssertEqual(client.menu.openerPresses.count, presses)
             XCTAssertTrue(client.menu.pressed.isEmpty)
+        }
+    }
+
+    func testTypingNeedsATextBoxUnlessAPressTookItsFocus() throws {
+        // Focus before the first React press, focus after it, text box in the call window, expected React presses.
+        let cases: [(TeamsKeyboardFocus, TeamsKeyboardFocus, Bool, Int)] = [
+            (.otherElement, .otherElement, false, 3), (.unreadable, .unreadable, false, 3), (.unreadable, .unreadable, true, 0),
+            (.otherElement, .otherElement, true, 1), (.otherApp, .otherApp, true, 3), (.otherApp, .otherElement, true, 1),
+            (.otherApp, .otherElement, false, 3)
+        ]
+        for (before, after, textBoxFocused, presses) in cases {
+            let client = MenuClient()
+            client.menu.opensOnPress = nil
+            client.keyboardFocus = { $0.menu.openerPresses.isEmpty ? before : after }
+            client.givesFocusBack = textBoxFocused && presses > 0
+            assertRejected(presses == 3 ? "reaction_menu_unavailable" : "typing_in_teams") {
+                try press(client, textBoxes: [TextBoxHandle(element: element(80), identifier: "", isFocused: textBoxFocused)])
+            }
+            XCTAssertEqual(client.menu.openerPresses.count, presses, "\(before) \(after) \(textBoxFocused)")
         }
     }
 
@@ -319,11 +338,12 @@ final class ReactionMenuTests: XCTestCase {
 
     private func element(_ id: pid_t) -> AXUIElement { AXUIElementCreateApplication(id) }
 
-    private func press(_ client: MenuClient, deadline: TimeInterval = 8,
+    private func press(_ client: MenuClient, deadline: TimeInterval = 8, textBoxes: [TextBoxHandle] = [],
                        validate: (AXUIElement) -> String? = { _ in nil }) throws {
-        let menu = ReactionMenu(accessibility: client, checkFocus: { client.focus },
+        let menu = ReactionMenu(control: .hand, accessibility: client, checkFocus: { client.focus },
                                 wait: { client.uptime += $0 }, deadline: deadline)
-        let target = ReactionMenuTarget(pid: 123, launched: MenuClient.launched, window: element(10), opener: client.menu.opener)
+        let target = ReactionMenuTarget(pid: 123, launched: MenuClient.launched, window: element(10), opener: client.menu.opener,
+                                        textBoxes: textBoxes)
         try menu.press("heart-button", missingReason: "reaction_unavailable", in: target, validate: validate)
     }
 
@@ -354,12 +374,14 @@ private final class MenuClient: MediaAccessibilityClient {
     var pressError = AXError.success
     var focusError = AXError.success
     var onEscape: (() -> Void)?
-    var typing: (MenuClient, Bool) -> Bool = { _, _ in false }
+    /// A text box had the focus, so the session looks for it once the menu is closed.
+    var givesFocusBack = false
+    var keyboardFocus: (MenuClient) -> TeamsKeyboardFocus = { _ in .otherApp }
 
     init() { menu.now = { [unowned self] in uptime } }
 
     func read(control: MediaControl, timeout: TimeInterval) throws -> TeamsSnapshot {
-        XCTFail("The menu session never scans for calls")
+        XCTAssertTrue(givesFocusBack, "The menu session never scans for calls")
         throw TeamsReadError.notRunning
     }
 
@@ -385,10 +407,12 @@ private final class MenuClient: MediaAccessibilityClient {
         return menu.focus(element)
     }
 
-    func isTyping(in pid: pid_t, textBoxFocused: Bool) -> Bool {
+    func keyboardFocus(in pid: pid_t) -> TeamsKeyboardFocus {
         XCTAssertEqual(pid, 123)
-        return typing(self, textBoxFocused)
+        return keyboardFocus(self)
     }
+
+    func usesAnotherWindow(than window: AXUIElement, in pid: pid_t) -> Bool { false }
 
     func postEscape(to pid: pid_t) -> Bool {
         onEscape?()

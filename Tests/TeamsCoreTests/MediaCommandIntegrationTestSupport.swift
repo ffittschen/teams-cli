@@ -154,7 +154,8 @@ final class CommandAccessibilityStub: MediaAccessibilityClient {
     var chat: ChatBoxSimulation?
     /// Another text box in the same window.
     var searchBoxFocused: Bool?
-    var typing = false
+    var keyboardFocus = TeamsKeyboardFocus.otherApp
+    var usesAnotherWindow = false
     var frames: [CommandFrame]
     var uptime: TimeInterval = 100
     var readErrors: [Int: TeamsReadError] = [:]
@@ -240,7 +241,13 @@ final class CommandAccessibilityStub: MediaAccessibilityClient {
         return pid
     }
 
-    func isTyping(in pid: pid_t, textBoxFocused: Bool) -> Bool { typing && textBoxFocused }
+    func keyboardFocus(in pid: pid_t) -> TeamsKeyboardFocus { keyboardFocus }
+
+    func usesAnotherWindow(than window: AXUIElement, in pid: pid_t) -> Bool {
+        XCTAssertEqual(pid, 123)
+        XCTAssertEqual(window, AXUIElementCreateApplication(10))
+        return usesAnotherWindow
+    }
 
     func postEscape(to pid: pid_t) -> Bool {
         record("escape")

@@ -447,7 +447,8 @@ private final class FakeMediaAccessibility: MediaAccessibilityClient {
     func reactionMenu(in window: AXUIElement, timeout: TimeInterval) -> ReactionMenuRead { menu.read() }
     func focus(_ element: AXUIElement) -> AXError { menu.focus(element) }
     func postEscape(to pid: pid_t) -> Bool { menu.postEscape(to: pid) }
-    func isTyping(in pid: pid_t, textBoxFocused: Bool) -> Bool { false }
+    func keyboardFocus(in pid: pid_t) -> TeamsKeyboardFocus { .otherApp }
+    func usesAnotherWindow(than window: AXUIElement, in pid: pid_t) -> Bool { false }
 
     func read(control: MediaControl, timeout: TimeInterval) throws -> TeamsSnapshot {
         let index = readCount

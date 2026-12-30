@@ -111,22 +111,20 @@ final class MediaAccessibilityClientTests: XCTestCase {
         }
     }
 
-    func testTypingNeedsTeamsInFrontAndATextBoxWithTheFocus() {
+    func testKeyboardFocusNeedsTeamsInFront() {
         let element = AXUIElementCreateApplication(77)
         for (frontmost, role, expected) in [
-            (456, "AXTextArea", true), (456, "AXTextField", true), (456, "AXComboBox", true), (456, "AXButton", false),
-            (123, "AXTextArea", false), (nil, "AXTextArea", false)
-        ] as [(pid_t?, String, Bool)] {
-            for textBoxFocused in [false, true] {
-                let stub = MediaNativeReadStub()
-                stub.frontmost = frontmost
-                stub.otherAttributes = [kAXFocusedUIElementAttribute: (element, .success), kAXRoleAttribute: (role as CFString, .success)]
-                XCTAssertEqual(stub.client.isTyping(in: 456, textBoxFocused: textBoxFocused), expected, "\(role)")
-            }
+            (456, "AXTextArea", .textBox), (456, "AXTextField", .textBox), (456, "AXComboBox", .textBox),
+            (456, "AXButton", .otherElement), (123, "AXTextArea", .otherApp), (nil, "AXTextArea", .otherApp)
+        ] as [(pid_t?, String, TeamsKeyboardFocus)] {
+            let stub = MediaNativeReadStub()
+            stub.frontmost = frontmost
+            stub.otherAttributes = [kAXFocusedUIElementAttribute: (element, .success), kAXRoleAttribute: (role as CFString, .success)]
+            XCTAssertEqual(stub.client.keyboardFocus(in: 456), expected, role)
         }
     }
 
-    func testUnreadableFocusFallsBackToTheTextBoxOfTheCall() {
+    func testMissingFocusedElementOrRoleIsUnreadable() {
         let element = AXUIElementCreateApplication(77)
         let unreadable: [[String: (CFTypeRef?, AXError)]] = [
             [kAXFocusedUIElementAttribute: (nil, .noValue)],
@@ -134,12 +132,26 @@ final class MediaAccessibilityClientTests: XCTestCase {
             [kAXFocusedUIElementAttribute: (element, .success), kAXRoleAttribute: (nil, .cannotComplete)]
         ]
         for attributes in unreadable {
-            for textBoxFocused in [false, true] {
-                let stub = MediaNativeReadStub()
-                stub.frontmost = 456
-                stub.otherAttributes = attributes
-                XCTAssertEqual(stub.client.isTyping(in: 456, textBoxFocused: textBoxFocused), textBoxFocused)
-            }
+            let stub = MediaNativeReadStub()
+            stub.frontmost = 456
+            stub.otherAttributes = attributes
+            XCTAssertEqual(stub.client.keyboardFocus(in: 456), .unreadable)
+        }
+    }
+
+    func testAnotherWindowIsTakenFromTheFocusedOrElseTheMainWindow() {
+        let call = AXUIElementCreateApplication(20), other = AXUIElementCreateApplication(21)
+        let none: (CFTypeRef?, AXError) = (nil, .noValue)
+        for (focused, main, inFront, expected) in [
+            ((call, .success), (other, .success), true, false), ((other, .success), (call, .success), true, true),
+            (none, (call, .success), false, false), (none, (other, .success), false, true),
+            // Without evidence, nothing is focused under the user's typing.
+            (none, none, true, true), (none, none, false, false)
+        ] as [((CFTypeRef?, AXError), (CFTypeRef?, AXError), Bool, Bool)] {
+            let stub = MediaNativeReadStub()
+            stub.frontmost = inFront ? 456 : 123
+            stub.otherAttributes = [kAXFocusedWindowAttribute: focused, kAXMainWindowAttribute: main]
+            XCTAssertEqual(stub.client.usesAnotherWindow(than: call, in: 456), expected)
         }
     }
 
