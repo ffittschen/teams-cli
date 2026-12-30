@@ -12,8 +12,7 @@ enum ReactionMenuRead {
 
 /// Looks for Teams' React menu inside one pinned window. Never presses, focuses or sends anything.
 struct ReactionMenuReader {
-    static let identifiers = ["like-button", "heart-button", "applause-button", "laugh-button", "surprised-button",
-                              "raisehands-button"]
+    static let identifiers = ReactionKind.allCases.map(\.identifier) + [MediaControl.hand.rawValue]
     private static let maxNodes = 12_000
     private static let maxDepth = 80
 

@@ -12,10 +12,12 @@ public enum MediaControl: String {
     case camera = "video-button"
     case call = "hangup-button"
     case hand = "raisehands-button"
+    /// The React button, which opens the menu with the reactions.
+    case reaction = "reaction-menu-button"
 
     /// Teams keeps the hand inside the React menu unless the user drags it into the bar.
     var identifiers: [String] {
-        self == .hand ? [rawValue, HandDescription.menuIdentifier] : [rawValue]
+        self == .hand ? [rawValue, MediaControl.reaction.rawValue] : [rawValue]
     }
 }
 
@@ -34,6 +36,8 @@ struct CallWindowHandles {
     var hangups: [AXUIElement] = []
     var hands: [AXUIElement] = []
     var reactionMenus: [AXUIElement] = []
+    /// Reactions the user dragged into the bar, by identifier.
+    var reactions: [String: [AXUIElement]] = [:]
     var ownVideos: [AXUIElement] = []
 
     func buttons(for control: MediaControl) -> [AXUIElement] {
@@ -42,6 +46,7 @@ struct CallWindowHandles {
         case .camera: return cameras
         case .call: return hangups
         case .hand: return hands.isEmpty ? reactionMenus : hands
+        case .reaction: return reactionMenus
         }
     }
 }
@@ -255,8 +260,10 @@ public final class TeamsAccessibilityReader {
                             HangupControl.matches(role: role, identifier: $0) ||
                                 (role == "AXButton" &&
                                     (["microphone-button", "video-button", "resume-button"].contains($0) ||
-                                        (control == .hand && $0 == MediaControl.hand.rawValue))) ||
-                                (role == "AXPopUpButton" && control == .hand && $0 == HandDescription.menuIdentifier)
+                                        (control == .hand && $0 == MediaControl.hand.rawValue) ||
+                                        (control == .reaction && ReactionKind.identifiers.contains($0)))) ||
+                                (role == "AXPopUpButton" && (control == .hand || control == .reaction) &&
+                                    $0 == MediaControl.reaction.rawValue)
                         }) {
                             let text = attributes(node, [kAXDescriptionAttribute, kAXTitleAttribute, kAXHelpAttribute],
                                                   group: "control_labels", scanTimings: scanTimings, branch: branch)
@@ -280,7 +287,10 @@ public final class TeamsAccessibilityReader {
                             if identifier == "video-button" { windowHandles.cameras.append(node) }
                             if identifier == "hangup-button" { windowHandles.hangups.append(node) }
                             if identifier == MediaControl.hand.rawValue { windowHandles.hands.append(node) }
-                            if identifier == HandDescription.menuIdentifier { windowHandles.reactionMenus.append(node) }
+                            if identifier == MediaControl.reaction.rawValue { windowHandles.reactionMenus.append(node) }
+                            if ReactionKind.identifiers.contains(identifier) {
+                                windowHandles.reactions[identifier, default: []].append(node)
+                            }
                         }
                     }
                     if canExcludeMainWindow && probeMainWindow && windowComplete &&

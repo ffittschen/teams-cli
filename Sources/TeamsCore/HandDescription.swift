@@ -5,7 +5,6 @@ import Foundation
 /// The button labels never change, so they cannot supply it.
 enum HandDescription {
     static let attribute = "AXCustomContent"
-    static let menuIdentifier = "reaction-menu-button"
 
     static func text(from value: Any?) -> String? {
         guard let data = value as? Data else { return nil }
@@ -47,6 +46,6 @@ enum HandDescription {
     }
 
     private static func isReactButton(_ control: ControlSnapshot) -> Bool {
-        control.role == "AXPopUpButton" && control.identifier == menuIdentifier
+        control.role == "AXPopUpButton" && control.identifier == MediaControl.reaction.rawValue
     }
 }
