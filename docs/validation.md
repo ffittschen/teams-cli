@@ -124,6 +124,8 @@ which has Accessibility access to the two Teams apps only.
 | After five minutes covered without any press | Reaction, hand in the bar and camera worked |
 | Typing in the meeting chat, Teams in front | Microphone, camera and hand in the bar kept the text cursor; hand in the menu was refused with `typing_in_teams` |
 | Main window used last, another app in front, terminal | Hand twice, three reactions, microphone twice: all succeeded; the call window was active for about 0.2 s |
+| Main window used last, another app in front, Stream Deck | Hand in the menu lowered and raised in 1.6 s and 1.7 s |
+| Main window in front, no text box focused, Stream Deck | Hand in the menu refused with `another_teams_window_active`; no menu opened |
 
 The application in front stayed the same in every run in which its name was logged.
 
@@ -142,7 +144,6 @@ Limits:
   is unknown. During that time Teams updated the camera button's label about 18 seconds
   late, so status reads reported `off` while the camera was on.
 - Whether each reaction arrived on the second device was not recorded.
-- Refusal with `another_teams_window_active` was tested with fakes only.
 
 ## Performance measurements — 2026-10-06
 
