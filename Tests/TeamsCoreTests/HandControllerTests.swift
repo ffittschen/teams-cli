@@ -386,6 +386,21 @@ final class HandControllerTests: XCTestCase {
         }
     }
 
+    func testMenuCleanupFailureTellsWhetherTheHandWasPressed() throws {
+        for attempted in [true, false] {
+            let backend = FakeHandBackend([observed(.lowered)])
+            backend.menuCleanupFailed = attempted
+            let result = try HandController(backend: backend).set(.raised)
+            if attempted {
+                assertUncertain(result, reason: "menu_cleanup_failed")
+            } else {
+                assertNotAttempted(result, reason: "menu_cleanup_failed")
+            }
+            XCTAssertEqual(backend.presses.count, 1)
+            XCTAssertEqual(backend.waitCount, 0)
+        }
+    }
+
     func testPreDispatchSnapshotReadsOwnVideoForBothStatesWhenDescriptionIsMissing() {
         let buttonAttributes = ["AXRole": "AXButton", "AXDOMIdentifier": "raisehands-button", "AXDescription": "Raise"]
         let button = MediaButtonSnapshot.read(control: .hand) { buttonAttributes[$0] }
@@ -541,6 +556,7 @@ private final class FakeHandBackend: HandBackend {
     var sampleErrorAt: Int?
     var throwOnPress = false
     var rejectionReason: String?
+    var menuCleanupFailed: Bool?
 
     init(_ observations: [HandObservation], focusValues: [Bool?] = [true]) {
         self.observations = observations
@@ -557,6 +573,7 @@ private final class FakeHandBackend: HandBackend {
     func press(targetID: String, expectedState: HandState) throws {
         presses.append(Press(targetID: targetID, expectedState: expectedState))
         if let rejectionReason { throw MediaPressRejected(reason: rejectionReason) }
+        if let menuCleanupFailed { throw MenuCleanupFailed(attempted: menuCleanupFailed) }
         if throwOnPress { throw Failure.expected }
     }
 

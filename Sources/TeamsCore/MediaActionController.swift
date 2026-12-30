@@ -110,6 +110,10 @@ struct MediaActionController<Observation: MediaObservation> {
         } catch let rejection as MediaPressRejected {
             focus = timings.measure("focus_check", focusPreserved)
             return result(state: unknownState, reason: rejection.reason)
+        } catch let failure as MenuCleanupFailed {
+            focus = timings.measure("focus_check", focusPreserved)
+            return result(state: unknownState, reason: MenuCleanupFailed.reason, attempted: failure.attempted,
+                          changed: failure.attempted ? nil : false)
         } catch {
             focus = timings.measure("focus_check", focusPreserved)
             return result(state: unknownState, reason: "action_outcome_unknown", attempted: true, changed: nil)

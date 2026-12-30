@@ -12,6 +12,8 @@ struct ReactionMenuTarget {
 
 /// The menu could not be confirmed closed. `attempted` tells whether the button inside it was pressed.
 struct MenuCleanupFailed: Error {
+    static let reason = "menu_cleanup_failed"
+
     let attempted: Bool
 }
 

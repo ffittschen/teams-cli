@@ -95,7 +95,25 @@ struct CommandTestResult {
 struct CommandFrame {
     var snapshot: TeamsSnapshot
     var values: [AXUIElement: [String: String]]
+    /// Accessibility descriptions, archived like Teams' when read.
+    var descriptions: [AXUIElement: String] = [:]
     var ready: Bool
+
+    /// The hand sits inside the closed React menu: no hand button and no own video.
+    static func handInMenu(active: Bool, window: pid_t = 10, opener: pid_t = 16, hangup: pid_t = 12) -> Self {
+        var frame = CommandFrame(active: active, window: window)
+        let element = AXUIElementCreateApplication(opener), leaveElement = AXUIElementCreateApplication(hangup)
+        let text = HandDescriptionText.menu(raised: active)
+        let react = ControlSnapshot(role: "AXPopUpButton", identifier: "reaction-menu-button", label: "React", customContent: text)
+        let leave = ControlSnapshot(role: "AXButton", identifier: "hangup-button", label: "Leave")
+        frame.snapshot = TeamsSnapshot(windows: [WindowSnapshot(index: 7, controls: [react, leave])], complete: true,
+                                       focusUnchanged: true, handles: [7: CallWindowHandles(
+                                        application: .current, window: AXUIElementCreateApplication(window),
+                                        hangups: [leaveElement], reactionMenus: [element])])
+        frame.values = [element: ["AXRole": react.role, "AXDOMIdentifier": react.identifier, "AXDescription": react.label]]
+        frame.descriptions = [element: text]
+        return frame
+    }
 
     init(active: Bool, index: Int = 7, window: pid_t = 10, complete: Bool = true, ready: Bool = true) {
         let mic = ControlSnapshot(role: "AXButton", identifier: "microphone-button", label: active ? "Mute mic" : "Unmute mic")
@@ -127,6 +145,7 @@ final class CommandAccessibilityStub: MediaAccessibilityClient {
     var uptime: TimeInterval = 100
     var readErrors: [Int: TeamsReadError] = [:]
     var directValues: [AXUIElement: [String: String]] = [:]
+    var directDescriptions: [AXUIElement: String] = [:]
     var pressError = AXError.success
     var sameProcess = true
     var record: (String) -> Void = { _ in }
@@ -169,6 +188,9 @@ final class CommandAccessibilityStub: MediaAccessibilityClient {
     func value(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
         directReads.append(element)
         onValueRead?()
+        if name == HandDescription.attribute {
+            return (directDescriptions[element] ?? current.descriptions[element]).map { HandDescriptionText.archived($0) as CFData }
+        }
         return (directValues[element]?[name] ?? current.values[element]?[name]).map { $0 as CFString }
     }
 
@@ -190,6 +212,15 @@ final class CommandAccessibilityStub: MediaAccessibilityClient {
 }
 
 final class MediaCommandHarness {
+    var menu: ReactionMenuSimulation { accessibility.menu }
+
+    /// Describes the hand button that becomes readable once the menu is open.
+    func setHandInOpenMenu(raised: Bool) {
+        let hand = menu.button("raisehands-button")
+        accessibility.directValues[hand] = ["AXRole": "AXButton", "AXDOMIdentifier": "raisehands-button", "AXDescription": "Raise"]
+        accessibility.directDescriptions[hand] = HandDescriptionText.bar(raised: raised)
+    }
+
     let lifecycle: CommandLifecycleHarness
     let accessibility: CommandAccessibilityStub
     private(set) var waits = 0
